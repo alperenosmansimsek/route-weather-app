@@ -1,0 +1,245 @@
+package com.routeweather.app.i18n
+
+import java.util.Locale
+
+enum class Lang(val code: String, val locale: Locale) {
+    EN("ENG", Locale.ENGLISH),
+    TR("TR", Locale.forLanguageTag("tr-TR")),
+}
+
+/** Every user-visible text of the app, in English and Turkish. */
+sealed class S {
+    abstract val lang: Lang
+
+    // search screen
+    abstract val subtitle: String
+    abstract val vehicleType: String
+    abstract val car: String
+    abstract val plane: String
+    abstract val from: String
+    abstract val to: String
+    abstract val placeHint: String
+    abstract val clear: String
+    abstract val takeoffDateTime: String
+    abstract val departureDateTime: String
+    abstract fun tapToSelect(days: Long): String
+    abstract val search: String
+    abstract val stageRoutes: String
+    abstract val stagePositions: String
+    abstract val stageWeather: String
+    abstract fun optionsHeader(n: Int, leaving: String): String
+    abstract val fewerOptions: String
+    abstract fun moreOptions(n: Int): String
+    abstract val routeOverview: String
+    abstract val flightPathNote: String
+    abstract val carTimeNote: String
+    abstract val estimateDisclaimer: String
+    abstract val dataSources: String
+
+    // date/time pickers
+    abstract val next: String
+    abstract val cancel: String
+    abstract val ok: String
+    abstract val departureTime: String
+    abstract val timePassed: String
+
+    // option card
+    abstract fun distanceArrive(km: String, arrive: String): String
+    abstract val gettingWeatherRoute: String
+    abstract val noForecastDates: String
+    abstract fun rainUpTo(p: Int): String
+    abstract fun snowUpTo(p: Int): String
+    abstract val details: String
+
+    // details screen
+    abstract val back: String
+    abstract val positionsReady: String
+    abstract val every30: String
+    abstract val start: String
+    abstract val arrive: String
+    abstract fun remoteArea(coords: String): String
+    abstract fun findingPlace(coords: String): String
+    abstract val noForecastTime: String
+    abstract val gettingWeatherTime: String
+    abstract fun snowAmount(cm: String): String
+    abstract val planeGroundNote: String
+    abstract val detailsFooter: String
+
+    // map
+    abstract val loadingWeather: String
+    abstract val noForecastYet: String
+
+    // errors
+    abstract val pickBoth: String
+    abstract val pastDeparture: String
+    abstract fun networkRoutes(detail: String): String
+    abstract val weatherFailed: String
+    abstract fun generic(detail: String): String
+    abstract val noPlaces: String
+    abstract val placeUnreachable: String
+    abstract val placeFailed: String
+
+    // durations
+    abstract val h: String
+    abstract val min: String
+
+    // weather condition names, by WMO code group
+    abstract fun condition(code: Int): String
+
+    /** "30%" in English, "%30" in Turkish. */
+    fun pct(p: Int) = if (lang == Lang.TR) "%$p" else "$p%"
+
+    companion object {
+        fun of(lang: Lang): S = if (lang == Lang.TR) Tr else En
+    }
+}
+
+object En : S() {
+    override val lang = Lang.EN
+    override val subtitle = "Weather every 30 minutes along your trip"
+    override val vehicleType = "Vehicle type"
+    override val car = "🚗  Car"
+    override val plane = "✈️  Plane"
+    override val from = "From"
+    override val to = "To"
+    override val placeHint = "Search a place"
+    override val clear = "Clear"
+    override val takeoffDateTime = "Take-off date & time"
+    override val departureDateTime = "Departure date & time"
+    override fun tapToSelect(days: Long) = "Tap to select (today up to $days days ahead)"
+    override val search = "SEARCH"
+    override val stageRoutes = "1/3  Finding routes…"
+    override val stagePositions = "2/3  Estimating where you'll be every 30 min…"
+    override val stageWeather = "3/3  Getting the weather for each position at that time…"
+    override fun optionsHeader(n: Int, leaving: String) = "$n option${if (n > 1) "s" else ""} · leaving $leaving"
+    override val fewerOptions = "Fewer options"
+    override fun moreOptions(n: Int) = "More options ($n)"
+    override val routeOverview = "Route overview"
+    override val flightPathNote = "Flight paths are great-circle estimates between the nearest airports, not real schedules."
+    override val carTimeNote = "Travel times are estimates without breaks or live traffic."
+    override val estimateDisclaimer = "⚠️ Weather, rain/snow chances, positions and times are forecast-based estimates and may not be exactly right."
+    override val dataSources = "Data: © OpenStreetMap contributors · Weather: Open-Meteo.com · Airports: OurAirports"
+    override val next = "Next"
+    override val cancel = "Cancel"
+    override val ok = "OK"
+    override val departureTime = "Departure time"
+    override val timePassed = "That time has already passed. Pick a later time."
+    override fun distanceArrive(km: String, arrive: String) = "$km · arrive $arrive"
+    override val gettingWeatherRoute = "⏳ Getting weather along this route…"
+    override val noForecastDates = "No forecast available yet for these dates"
+    override fun rainUpTo(p: Int) = "💧 Rain up to $p%"
+    override fun snowUpTo(p: Int) = "❄️ Snow up to $p%"
+    override val details = "Details →"
+    override val back = "Back"
+    override val positionsReady = "⏳ Positions are ready. Getting the weather for each one at that time…"
+    override val every30 = "Every 30 minutes"
+    override val start = "Start"
+    override val arrive = "Arrive"
+    override fun remoteArea(coords: String) = "Remote area / over water ($coords)"
+    override fun findingPlace(coords: String) = "Finding place… ($coords)"
+    override val noForecastTime = "No forecast available yet for this time"
+    override val gettingWeatherTime = "Getting weather for this time…"
+    override fun snowAmount(cm: String) = "$cm cm snow"
+    override val planeGroundNote = "Weather is shown for the ground below the estimated aircraft position, not at cruising altitude. "
+    override val detailsFooter = "Positions are estimates from the planned travel time; weather is an hourly forecast " +
+        "interpolated to each 30-minute point. Times are in your phone's time zone. " +
+        "All values are estimates and may not be exactly right."
+    override val loadingWeather = "Loading weather…"
+    override val noForecastYet = "No forecast yet"
+    override val pickBoth = "Pick both From and To from the suggestion list."
+    override val pastDeparture = "Departure time is in the past. Pick a time from now on."
+    override fun networkRoutes(detail: String) = "Network problem: couldn't reach the free route servers. Please try again.\n($detail)"
+    override val weatherFailed = "Routes found, but the weather servers didn't answer. Tap SEARCH to try again."
+    override fun generic(detail: String) = "Something went wrong: $detail"
+    override val noPlaces = "No places found"
+    override val placeUnreachable = "Can't reach the place search. Check your internet."
+    override val placeFailed = "Place search failed"
+    override val h = "h"
+    override val min = "min"
+    override fun condition(code: Int) = when (code) {
+        0 -> "Clear"; 1 -> "Mostly clear"; 2 -> "Partly cloudy"; 3 -> "Cloudy"
+        45, 48 -> "Fog"
+        51, 53, 55 -> "Drizzle"; 56, 57 -> "Freezing drizzle"
+        61 -> "Light rain"; 63 -> "Rain"; 65 -> "Heavy rain"; 66, 67 -> "Freezing rain"
+        71 -> "Light snow"; 73 -> "Snow"; 75 -> "Heavy snow"; 77 -> "Snow grains"
+        80 -> "Light showers"; 81 -> "Showers"; 82 -> "Violent showers"
+        85 -> "Light snow showers"; 86 -> "Snow showers"
+        95 -> "Thunderstorm"; 96, 99 -> "Thunderstorm, hail"
+        else -> "Unknown"
+    }
+}
+
+object Tr : S() {
+    override val lang = Lang.TR
+    override val subtitle = "Yolculuğun boyunca her 30 dakikada hava durumu"
+    override val vehicleType = "Araç tipi"
+    override val car = "🚗  Araba"
+    override val plane = "✈️  Uçak"
+    override val from = "Nereden"
+    override val to = "Nereye"
+    override val placeHint = "Bir yer ara"
+    override val clear = "Temizle"
+    override val takeoffDateTime = "Kalkış tarihi ve saati"
+    override val departureDateTime = "Yola çıkış tarihi ve saati"
+    override fun tapToSelect(days: Long) = "Seçmek için dokun (bugünden $days gün sonrasına kadar)"
+    override val search = "ARA"
+    override val stageRoutes = "1/3  Rotalar bulunuyor…"
+    override val stagePositions = "2/3  Her 30 dakikada nerede olacağın hesaplanıyor…"
+    override val stageWeather = "3/3  Her konum için o saatin hava durumu alınıyor…"
+    override fun optionsHeader(n: Int, leaving: String) = "$n seçenek · çıkış $leaving"
+    override val fewerOptions = "Daha az seçenek"
+    override fun moreOptions(n: Int) = "Daha fazla seçenek ($n)"
+    override val routeOverview = "Rota genel görünümü"
+    override val flightPathNote = "Uçuş yolları en yakın havalimanları arasındaki büyük daire tahminleridir, gerçek tarifeler değildir."
+    override val carTimeNote = "Yolculuk süreleri mola ve canlı trafik hariç tahminlerdir."
+    override val estimateDisclaimer = "⚠️ Hava durumu, yağmur/kar ihtimalleri, konumlar ve saatler tahmine dayalıdır; kesin doğru olmayabilir."
+    override val dataSources = "Veri: © OpenStreetMap katkıcıları · Hava: Open-Meteo.com · Havalimanları: OurAirports"
+    override val next = "İleri"
+    override val cancel = "İptal"
+    override val ok = "Tamam"
+    override val departureTime = "Çıkış saati"
+    override val timePassed = "Bu saat geçti. Daha ileri bir saat seç."
+    override fun distanceArrive(km: String, arrive: String) = "$km · varış $arrive"
+    override val gettingWeatherRoute = "⏳ Bu rota boyunca hava durumu alınıyor…"
+    override val noForecastDates = "Bu tarihler için henüz tahmin yok"
+    override fun rainUpTo(p: Int) = "💧 Yağmur maks. %$p"
+    override fun snowUpTo(p: Int) = "❄️ Kar maks. %$p"
+    override val details = "Detaylar →"
+    override val back = "Geri"
+    override val positionsReady = "⏳ Konumlar hazır. Her biri için o saatin hava durumu alınıyor…"
+    override val every30 = "Her 30 dakikada"
+    override val start = "Çıkış"
+    override val arrive = "Varış"
+    override fun remoteArea(coords: String) = "Issız bölge / su üstü ($coords)"
+    override fun findingPlace(coords: String) = "Yer bulunuyor… ($coords)"
+    override val noForecastTime = "Bu saat için henüz tahmin yok"
+    override val gettingWeatherTime = "Bu saatin hava durumu alınıyor…"
+    override fun snowAmount(cm: String) = "$cm cm kar"
+    override val planeGroundNote = "Hava durumu, uçağın tahmini konumunun altındaki yer için gösterilir, seyir irtifası için değil. "
+    override val detailsFooter = "Konumlar planlanan yolculuk süresinden tahmin edilir; hava durumu saatlik tahminin her " +
+        "30 dakikalık noktaya göre ara değeridir. Saatler telefonunun saat dilimindedir. " +
+        "Tüm değerler tahmindir, kesin doğru olmayabilir."
+    override val loadingWeather = "Hava durumu yükleniyor…"
+    override val noForecastYet = "Henüz tahmin yok"
+    override val pickBoth = "Nereden ve Nereye için öneri listesinden bir yer seç."
+    override val pastDeparture = "Çıkış saati geçmişte kaldı. Şu andan sonrası için bir saat seç."
+    override fun networkRoutes(detail: String) = "Bağlantı sorunu: ücretsiz rota sunucularına ulaşılamadı. Tekrar dene.\n($detail)"
+    override val weatherFailed = "Rotalar bulundu ama hava durumu sunucuları yanıt vermedi. Tekrar denemek için ARA'ya dokun."
+    override fun generic(detail: String) = "Bir şeyler ters gitti: $detail"
+    override val noPlaces = "Yer bulunamadı"
+    override val placeUnreachable = "Yer aramasına ulaşılamıyor. İnternet bağlantını kontrol et."
+    override val placeFailed = "Yer araması başarısız oldu"
+    override val h = "sa"
+    override val min = "dk"
+    override fun condition(code: Int) = when (code) {
+        0 -> "Açık"; 1 -> "Çoğunlukla açık"; 2 -> "Parçalı bulutlu"; 3 -> "Bulutlu"
+        45, 48 -> "Sis"
+        51, 53, 55 -> "Çisenti"; 56, 57 -> "Donan çisenti"
+        61 -> "Hafif yağmur"; 63 -> "Yağmur"; 65 -> "Kuvvetli yağmur"; 66, 67 -> "Donan yağmur"
+        71 -> "Hafif kar"; 73 -> "Kar"; 75 -> "Yoğun kar"; 77 -> "Kar taneleri"
+        80 -> "Hafif sağanak"; 81 -> "Sağanak"; 82 -> "Şiddetli sağanak"
+        85 -> "Hafif kar sağanağı"; 86 -> "Kar sağanağı"
+        95 -> "Gök gürültülü fırtına"; 96, 99 -> "Dolulu fırtına"
+        else -> "Bilinmiyor"
+    }
+}

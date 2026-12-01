@@ -1,0 +1,96 @@
+package com.routeweather.app.core
+
+/**
+ * A path together with the elapsed travel time (seconds from departure) at each vertex.
+ * [cumTimeSec] has the same size as [path], starts at 0 and never decreases.
+ */
+class TimedPath(val path: List<LatLon>, val cumTimeSec: DoubleArray) {
+    init {
+        require(path.size == cumTimeSec.size && path.size >= 2) { "path/time size mismatch" }
+    }
+
+    val totalSec: Double get() = cumTimeSec.last()
+
+    /** Estimated position after [t] seconds of travel. */
+    fun positionAt(t: Double): LatLon {
+        if (t <= 0) return path.first()
+        if (t >= totalSec) return path.last()
+        // first index whose time is >= t
+        var lo = 0; var hi = cumTimeSec.size - 1
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (cumTimeSec[mid] < t) lo = mid + 1 else hi = mid
+        }
+        val t1 = cumTimeSec[lo - 1]; val t2 = cumTimeSec[lo]
+        val f = if (t2 > t1) (t - t1) / (t2 - t1) else 1.0
+        return Geo.lerp(path[lo - 1], path[lo], f)
+    }
+
+    companion object {
+        /**
+         * Builds the time profile of a road route.
+         * [segmentDurations] (size = path.size - 1) comes from the router and reflects that
+         * motorways are faster than villages. It is rescaled so it adds up to [totalSec].
+         * If it is missing or broken we fall back to spreading time evenly by distance.
+         */
+        fun fromSegments(path: List<LatLon>, segmentDurations: DoubleArray?, totalSec: Double): TimedPath {
+            val n = path.size
+            val seg = DoubleArray(n - 1)
+            val usable = segmentDurations != null && segmentDurations.size == n - 1 &&
+                segmentDurations.all { it >= 0 } && segmentDurations.sum() > 0
+            if (usable) {
+                segmentDurations!!.copyInto(seg)
+            } else {
+                for (i in 0 until n - 1) seg[i] = Geo.distanceM(path[i], path[i + 1])
+            }
+            val sum = seg.sum()
+            val cum = DoubleArray(n)
+            var acc = 0.0
+            for (i in 1 until n) {
+                acc += if (sum > 0) seg[i - 1] / sum * totalSec else totalSec / (n - 1)
+                cum[i] = acc
+            }
+            cum[n - 1] = totalSec
+            return TimedPath(path, cum)
+        }
+
+        /**
+         * Flight profile: [groundSec] taxi/take-off at the origin, cruise at constant speed along
+         * the great circle, then [groundSec] landing/taxi at the destination.
+         */
+        fun forFlight(from: LatLon, to: LatLon, totalSec: Double, groundSec: Double): TimedPath {
+            val arc = Geo.greatCircle(from, to, 256)
+            val airborne = (totalSec - 2 * groundSec).coerceAtLeast(totalSec * 0.5)
+            val ground = (totalSec - airborne) / 2
+            val path = ArrayList<LatLon>(arc.size + 2)
+            val cum = ArrayList<Double>(arc.size + 2)
+            path += from; cum += 0.0
+            for ((i, p) in arc.withIndex()) {
+                path += p; cum += ground + airborne * i / (arc.size - 1)
+            }
+            path += to; cum += totalSec
+            return TimedPath(path, cum.toDoubleArray())
+        }
+    }
+}
+
+data class Sample(val offsetSec: Long, val pos: LatLon)
+
+/**
+ * Splits the trip into checkpoints every [stepSec] (default 30 min) plus the arrival point.
+ */
+fun sampleEvery(route: TimedPath, stepSec: Long = 1800): List<Sample> {
+    val total = route.totalSec.toLong()
+    val out = ArrayList<Sample>()
+    var t = 0L
+    while (t < total) {
+        out += Sample(t, route.positionAt(t.toDouble()))
+        t += stepSec
+    }
+    // Always end with the arrival point. If the last 30-min checkpoint is within 5 minutes of
+    // arrival, the arrival replaces it (unless that checkpoint is the departure itself).
+    val arrival = Sample(total, route.path.last())
+    if (out.size > 1 && total - out.last().offsetSec <= 300) out[out.size - 1] = arrival
+    else out += arrival
+    return out
+}

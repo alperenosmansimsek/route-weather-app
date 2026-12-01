@@ -1,0 +1,294 @@
+package com.routeweather.app
+
+import android.app.Application
+import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.routeweather.app.core.LatLon
+import com.routeweather.app.core.sampleEvery
+import com.routeweather.app.data.CarRoutes
+import com.routeweather.app.data.Flights
+import com.routeweather.app.data.NoRouteException
+import com.routeweather.app.data.Place
+import com.routeweather.app.data.Places
+import com.routeweather.app.data.RouteOption
+import com.routeweather.app.data.Vehicle
+import com.routeweather.app.data.Weather
+import com.routeweather.app.data.WeatherAt
+import com.routeweather.app.data.WeatherQuery
+import com.routeweather.app.i18n.Lang
+import com.routeweather.app.i18n.S
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
+import java.util.Locale
+
+/** One 30-minute checkpoint: where you are estimated to be, and when. Weather is added afterwards. */
+data class Checkpoint(
+    val offsetSec: Long,
+    val epochSec: Long,
+    val pos: LatLon,
+    val weather: WeatherAt? = null,
+)
+
+data class TripOption(
+    val route: RouteOption,
+    val checkpoints: List<Checkpoint>,
+    val weatherReady: Boolean = false,
+) {
+    val maxRain: Int? get() = checkpoints.mapNotNull { it.weather?.takeIf { w -> !w.isSnow }?.precipProbability }.maxOrNull()
+    val maxSnow: Int? get() = checkpoints.mapNotNull { it.weather?.takeIf { w -> w.isSnow }?.precipProbability }.maxOrNull()
+    val minTemp: Double? get() = checkpoints.mapNotNull { it.weather?.tempC }.minOrNull()
+    val maxTemp: Double? get() = checkpoints.mapNotNull { it.weather?.tempC }.maxOrNull()
+}
+
+/** What the search is doing right now, shown to the user step by step. */
+enum class Stage {
+    IDLE, ROUTES, POSITIONS, WEATHER;
+
+    fun label(s: S) = when (this) {
+        IDLE -> ""; ROUTES -> s.stageRoutes; POSITIONS -> s.stagePositions; WEATHER -> s.stageWeather
+    }
+}
+
+/** A message rendered in whatever language is selected when it is shown. */
+typealias Msg = (S) -> String
+
+class FieldState {
+    var text by mutableStateOf("")
+    var selected by mutableStateOf<Place?>(null)
+    val suggestions = mutableStateListOf<Place>()
+    var searching by mutableStateOf(false)
+    var error by mutableStateOf<Msg?>(null)
+    internal var job: Job? = null
+}
+
+class MainViewModel(app: Application) : AndroidViewModel(app) {
+
+    private val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
+    /** App language, chosen with the ENG/TR switch (first start: phone language). */
+    var lang by mutableStateOf(
+        prefs.getString("lang", null)?.let { saved -> Lang.entries.firstOrNull { it.name == saved } }
+            ?: if (Locale.getDefault().language == "tr") Lang.TR else Lang.EN,
+    )
+        private set
+    val s: S get() = S.of(lang)
+
+    fun changeLang(l: Lang) {
+        lang = l
+        prefs.edit().putString("lang", l.name).apply()
+    }
+
+    var vehicle by mutableStateOf(Vehicle.CAR)
+    val from = FieldState()
+    val to = FieldState()
+    var departure by mutableStateOf(defaultDeparture())
+
+    var stage by mutableStateOf(Stage.IDLE)
+    val loading: Boolean get() = stage != Stage.IDLE
+    var error by mutableStateOf<Msg?>(null)
+    val options = mutableStateListOf<TripOption>()
+    var searchedVehicle by mutableStateOf(Vehicle.CAR)
+    var departureEpochSec by mutableStateOf(0L)
+    private var fromName = ""
+    private var toName = ""
+
+    /** Nearest town per checkpoint, key = "option:checkpoint". Kept apart so a new name only redraws its row. */
+    val placeNames = mutableStateMapOf<String, String>()
+    /** Keys whose lookup finished (with or without a name). */
+    val placeDone = mutableStateMapOf<String, Boolean>()
+
+    var detailsIndex by mutableStateOf<Int?>(null)
+
+    private var searchJob: Job? = null
+    private val namesParent = SupervisorJob(viewModelScope.coroutineContext[Job])
+    private val nameGate = Semaphore(3)
+    private val requested = HashSet<String>()
+
+    companion object {
+        const val MAX_DAYS_AHEAD = 14L
+
+        fun defaultDeparture(): LocalDateTime {
+            val now = LocalDateTime.now().truncatedTo(ChronoUnit.MINUTES)
+            return now.plusMinutes((15 - now.minute % 15).toLong())
+        }
+
+        fun key(option: Int, checkpoint: Int) = "$option:$checkpoint"
+    }
+
+    // ---------- place autocomplete ----------
+
+    fun onQueryChange(field: FieldState, text: String) {
+        field.text = text
+        field.selected = null
+        field.error = null
+        field.job?.cancel()
+        if (text.trim().length < 2) {
+            field.suggestions.clear(); field.searching = false; return
+        }
+        field.job = viewModelScope.launch {
+            delay(350) // wait until the user pauses typing
+            field.searching = true
+            try {
+                val res = withContext(Dispatchers.IO) { Places.search(text) }
+                field.suggestions.clear(); field.suggestions.addAll(res)
+                if (res.isEmpty()) field.error = { it.noPlaces }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                field.error = { it.placeUnreachable }
+            } catch (e: Exception) {
+                field.error = { it.placeFailed }
+            } finally {
+                field.searching = false
+            }
+        }
+    }
+
+    fun onPlacePicked(field: FieldState, place: Place) {
+        field.job?.cancel()
+        field.selected = place
+        field.text = place.label
+        field.suggestions.clear()
+        field.error = null
+    }
+
+    // ---------- search: routes → positions → weather ----------
+
+    fun search() {
+        val a = from.selected; val b = to.selected
+        error = null
+        if (a == null || b == null) {
+            error = { it.pickBoth }; return
+        }
+        val dep = departure
+        if (dep.isBefore(LocalDateTime.now().minusMinutes(5))) {
+            error = { it.pastDeparture }; return
+        }
+        val depEpoch = dep.atZone(ZoneId.systemDefault()).toEpochSecond()
+        val mode = vehicle
+
+        searchJob?.cancel()
+        namesParent.cancelChildren()
+        synchronized(requested) { requested.clear() }
+        placeNames.clear(); placeDone.clear()
+        options.clear()
+        detailsIndex = null
+
+        searchJob = viewModelScope.launch {
+            try {
+                // 1) routes
+                stage = Stage.ROUTES
+                val routes = withContext(Dispatchers.IO) {
+                    val r = if (mode == Vehicle.CAR) CarRoutes.find(a.pos, b.pos)
+                    else Flights.find(getApplication(), a.pos, b.pos)
+                    r.forEach { it.displayPath } // simplify map lines off the UI thread
+                    r
+                }
+
+                // 2) estimated position every 30 min (shown right away, names load in the background)
+                stage = Stage.POSITIONS
+                val trips = withContext(Dispatchers.Default) {
+                    routes.map { r ->
+                        val samples = sampleEvery(r.timed)
+                        TripOption(r, samples.map { Checkpoint(it.offsetSec, depEpoch + it.offsetSec, it.pos) })
+                    }
+                }
+                searchedVehicle = mode
+                fromName = a.name; toName = b.name
+                departureEpochSec = depEpoch
+                options.addAll(trips)
+                trips.indices.forEach { loadNames(it) }
+
+                // 3) weather for each of those positions at that exact time
+                stage = Stage.WEATHER
+                val withWeather = withContext(Dispatchers.IO) {
+                    val all = trips.flatMap { t -> t.checkpoints.map { WeatherQuery(it.pos, it.epochSec) } }
+                    val w = Weather.fetch(all)
+                    var k = 0
+                    trips.map { t -> t.copy(checkpoints = t.checkpoints.map { it.copy(weather = w[k++]) }, weatherReady = true) }
+                }
+                for (i in withWeather.indices) options[i] = withWeather[i]
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: NoRouteException) {
+                error = { e.message(it.lang) }
+            } catch (e: IOException) {
+                val detail = e.message?.take(120).orEmpty()
+                error = if (options.isEmpty()) { s -> s.networkRoutes(detail) } else { s -> s.weatherFailed }
+            } catch (e: Exception) {
+                val detail = e.message?.take(150).orEmpty()
+                error = { it.generic(detail) }
+            } finally {
+                stage = Stage.IDLE
+            }
+        }
+    }
+
+    // ---------- details ----------
+
+    fun openDetails(index: Int) {
+        detailsIndex = index
+        loadNames(index)
+    }
+
+    fun closeDetails() {
+        detailsIndex = null
+    }
+
+    /** Name shown for a checkpoint: start/end are known (place or airport), others come from the lookup. */
+    fun placeName(option: Int, checkpoint: Int): String? {
+        val trip = options.getOrNull(option) ?: return null
+        val t = trip.route.text(lang)
+        return when (checkpoint) {
+            0 -> t.startName ?: fromName
+            trip.checkpoints.lastIndex -> t.endName ?: toName
+            else -> placeNames[key(option, checkpoint)]
+        }
+    }
+
+    fun placeLookupDone(option: Int, checkpoint: Int): Boolean {
+        val last = options.getOrNull(option)?.checkpoints?.lastIndex
+        return checkpoint == 0 || checkpoint == last || placeDone[key(option, checkpoint)] == true
+    }
+
+    /** Looks up the nearest town for each checkpoint of one option (3 requests at a time, cached). */
+    private fun loadNames(option: Int) {
+        val trip = options.getOrNull(option) ?: return
+        trip.checkpoints.forEachIndexed { ci, cp ->
+            if (ci == 0 || ci == trip.checkpoints.lastIndex) return@forEachIndexed // known without a lookup
+            val k = key(option, ci)
+            if (!synchronized(requested) { requested.add(k) }) return@forEachIndexed
+            viewModelScope.launch(namesParent) {
+                nameGate.withPermit {
+                    val name = try {
+                        withContext(Dispatchers.IO) { Places.nearestName(cp.pos) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        null
+                    }
+                    if (name != null) placeNames[k] = name
+                    placeDone[k] = true
+                }
+            }
+        }
+    }
+}
