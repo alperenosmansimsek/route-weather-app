@@ -414,6 +414,11 @@ private fun OptionCard(index: Int, trip: TripOption, s: S, onDetails: () -> Unit
                     ).joinToString(" · "),
                     style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,
                 )
+                val hz = if (trip.weatherReady) trip.hazards else emptyList()
+                if (hz.isNotEmpty()) Text(
+                    "⚠️ " + hz.joinToString(", ") { s.hazard(it) },
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold,
+                )
             }
             Text(s.details, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
         }

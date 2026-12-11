@@ -1,6 +1,13 @@
 package com.routeweather.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -35,6 +42,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.routeweather.app.Checkpoint
+import com.routeweather.app.DepartureChoice
+import com.routeweather.app.DepartureScan
+import com.routeweather.app.data.Hazard
+import kotlin.math.roundToInt
 import com.routeweather.app.MainViewModel
 import com.routeweather.app.data.Vehicle
 import com.routeweather.app.data.Weather
@@ -101,6 +112,7 @@ fun DetailsScreen(vm: MainViewModel, index: Int) {
                 }
                 HorizontalDivider(Modifier.padding(top = 8.dp))
             }
+            if (trip.weatherReady) item { BestDepartureSection(vm, index, s) }
             itemsIndexed(trip.checkpoints) { i, cp ->
                 val prev = trip.checkpoints.getOrNull(i - 1)
                 if (prev == null || !Fmt.sameDay(prev.epochSec, cp.epochSec)) {
@@ -183,6 +195,13 @@ private fun CheckpointRow(
                 else s.condition(w.code) + amount(w, s),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            val hz = cp.hazards
+            if (hz.isNotEmpty()) Text(
+                "⚠️ " + hz.joinToString(" · ") { h ->
+                    s.hazard(h) + if (h == Hazard.WIND) " (${w?.gustKmh?.roundToInt()} km/h)" else ""
+                },
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold,
+            )
         }
         if (w != null) {
             Text(Weather.icon(w.code, w.isDay), fontSize = 26.sp)
@@ -218,5 +237,92 @@ private fun rainColor(w: WeatherAt): Color {
         w.isSnow -> if (p < 50) Color(0xFF0097A7) else Color(0xFF006064)
         p < 50 -> Color(0xFF1E88E5)
         else -> Color(0xFF0D47A1)
+    }
+}
+
+@Composable
+private fun BestDepartureSection(vm: MainViewModel, index: Int, s: S) {
+    val scan = vm.scan?.takeIf { it.option == index }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Text(s.bestTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(4.dp))
+        when {
+            vm.scanning -> Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+                Text(s.bestScanning, style = MaterialTheme.typography.bodyMedium)
+            }
+            scan == null -> {
+                Text(s.bestHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                vm.scanError?.let { Text(it(s), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(onClick = { vm.findBestDeparture(index) }) { Text("🕒  " + s.bestButton) }
+            }
+            else -> {
+                val best = scan.best
+                val cur = scan.current
+                if (best == null || (cur != null && best.epochSec == cur.epochSec)) {
+                    Text(s.bestAlready, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                } else {
+                    ChoiceLine(s.bestLeaveAt, best, s, highlight = true)
+                    cur?.let { ChoiceLine(s.yourTime, it, s, highlight = false) }
+                    Spacer(Modifier.height(6.dp))
+                    Button(onClick = { vm.useDeparture(best.epochSec) }) { Text(s.useThisTime + " · " + Fmt.dayTime(best.epochSec)) }
+                }
+                Spacer(Modifier.height(10.dp))
+                RiskBars(scan)
+                Text(
+                    s.bestNote, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+        }
+    }
+    HorizontalDivider()
+}
+
+@Composable
+private fun ChoiceLine(label: String, c: DepartureChoice, s: S, highlight: Boolean) {
+    val parts = listOfNotNull(
+        "💧" + s.pct(c.maxRain),
+        if (c.maxSnow > 0) "❄️" + s.pct(c.maxSnow) else null,
+        if (c.hazards.isEmpty()) s.noHazards else "⚠️ " + c.hazards.joinToString(", ") { s.hazard(it) },
+    )
+    Text(
+        "$label ${Fmt.dayTime(c.epochSec)}  ·  " + parts.joinToString(" · "),
+        style = MaterialTheme.typography.bodyMedium,
+        fontWeight = if (highlight) FontWeight.Bold else FontWeight.Normal,
+        color = if (highlight) Color(0xFF2E7D32) else MaterialTheme.colorScheme.onSurface,
+    )
+}
+
+/** One bar per candidate hour: height = risk, colour = worst condition, outline = best. */
+@Composable
+private fun RiskBars(scan: DepartureScan) {
+    val maxRisk = (scan.choices.maxOfOrNull { it.risk } ?: 1.0).coerceAtLeast(1.0)
+    val best = scan.best?.epochSec
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.Bottom) {
+        items(scan.choices.size) { i ->
+            val c = scan.choices[i]
+            val color = when {
+                c.hazards.any { it.severity >= 3 } -> Color(0xFFD32F2F)
+                c.hazards.isNotEmpty() -> Color(0xFFF57C00)
+                c.maxRain >= 50 || c.maxSnow >= 50 -> Color(0xFF1E88E5)
+                else -> Color(0xFF43A047)
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(26.dp)) {
+                Box(
+                    Modifier
+                        .width(16.dp)
+                        .height((6 + 54 * c.risk / maxRisk).dp)
+                        .background(color, RoundedCornerShape(3.dp))
+                        .then(if (c.epochSec == best) Modifier.border(2.dp, Color.Black, RoundedCornerShape(3.dp)) else Modifier),
+                )
+                Text(
+                    Fmt.time(c.epochSec).substring(0, 2), style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (c.epochSec == scan.currentEpoch) FontWeight.Bold else FontWeight.Normal,
+                )
+            }
+        }
     }
 }

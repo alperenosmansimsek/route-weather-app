@@ -1,5 +1,6 @@
 package com.routeweather.app.i18n
 
+import com.routeweather.app.data.Hazard
 import java.util.Locale
 
 enum class Lang(val code: String, val locale: Locale) {
@@ -83,6 +84,21 @@ sealed class S {
     abstract val h: String
     abstract val min: String
 
+    // hazards and best departure time
+    abstract fun hazard(h: Hazard): String
+    abstract val noHazards: String
+    abstract val bestTitle: String
+    abstract val bestButton: String
+    abstract val bestHint: String
+    abstract val bestScanning: String
+    abstract val bestAlready: String
+    abstract val bestLeaveAt: String
+    abstract val yourTime: String
+    abstract val useThisTime: String
+    abstract val bestNote: String
+    abstract val bestFailed: String
+    abstract val bestNoData: String
+
     // weather condition names, by WMO code group
     abstract fun condition(code: Int): String
 
@@ -156,6 +172,22 @@ object En : S() {
     override val placeFailed = "Place search failed"
     override val h = "h"
     override val min = "min"
+    override fun hazard(h: Hazard) = when (h) {
+        Hazard.ICE -> "Ice risk"; Hazard.STORM -> "Thunderstorm"; Hazard.SNOW -> "Snow on the road"
+        Hazard.HEAVY_RAIN -> "Heavy rain"; Hazard.WIND -> "Strong gusts"; Hazard.FOG -> "Fog"
+    }
+    override val noHazards = "no hazards"
+    override val bestTitle = "Best time to leave"
+    override val bestButton = "Compare departure times"
+    override val bestHint = "Tries every hour from 6 h before to 24 h after your departure on this route."
+    override val bestScanning = "Comparing departure times…"
+    override val bestAlready = "✅ Your departure time is already the best one in this window."
+    override val bestLeaveAt = "Best:"
+    override val yourTime = "Your time:"
+    override val useThisTime = "Use this time"
+    override val bestNote = "Assumes the same travel time at every hour (no traffic). Bars: lower is better."
+    override val bestFailed = "Couldn't compare departure times. Check your internet and try again."
+    override val bestNoData = "No forecasts available for these hours yet."
     override fun condition(code: Int) = when (code) {
         0 -> "Clear"; 1 -> "Mostly clear"; 2 -> "Partly cloudy"; 3 -> "Cloudy"
         45, 48 -> "Fog"
@@ -231,6 +263,22 @@ object Tr : S() {
     override val placeFailed = "Yer araması başarısız oldu"
     override val h = "sa"
     override val min = "dk"
+    override fun hazard(h: Hazard) = when (h) {
+        Hazard.ICE -> "Buzlanma riski"; Hazard.STORM -> "Gök gürültülü fırtına"; Hazard.SNOW -> "Yolda kar"
+        Hazard.HEAVY_RAIN -> "Şiddetli yağmur"; Hazard.WIND -> "Kuvvetli rüzgâr"; Hazard.FOG -> "Sis"
+    }
+    override val noHazards = "tehlike yok"
+    override val bestTitle = "En iyi çıkış saati"
+    override val bestButton = "Çıkış saatlerini karşılaştır"
+    override val bestHint = "Bu rota için çıkışından 6 saat öncesinden 24 saat sonrasına kadar her saati dener."
+    override val bestScanning = "Çıkış saatleri karşılaştırılıyor…"
+    override val bestAlready = "✅ Seçtiğin saat bu aralıktaki en iyi saat."
+    override val bestLeaveAt = "En iyisi:"
+    override val yourTime = "Senin saatin:"
+    override val useThisTime = "Bu saati kullan"
+    override val bestNote = "Her saatte aynı yolculuk süresi varsayılır (trafik hariç). Çubuk ne kadar kısaysa o kadar iyi."
+    override val bestFailed = "Çıkış saatleri karşılaştırılamadı. İnternetini kontrol edip tekrar dene."
+    override val bestNoData = "Bu saatler için henüz tahmin yok."
     override fun condition(code: Int) = when (code) {
         0 -> "Açık"; 1 -> "Çoğunlukla açık"; 2 -> "Parçalı bulutlu"; 3 -> "Bulutlu"
         45, 48 -> "Sis"

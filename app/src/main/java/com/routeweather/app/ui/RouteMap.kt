@@ -12,6 +12,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import com.routeweather.app.TripOption
+import com.routeweather.app.core.Geo
 import com.routeweather.app.data.Weather
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.BoundingBox
@@ -72,7 +73,10 @@ fun RouteMap(
         onDispose { map.onPause(); map.onDetach() }
     }
     AndroidView(factory = { map }, modifier = modifier.clipToBounds(), update = { mv ->
-        val dataKey = trips.joinToString { it.route.title + it.route.durationSec } + "|$highlight|$showCheckpoints"
+        val hazardKey = highlight?.let { h -> trips.getOrNull(h) }?.let { t ->
+            if (!t.weatherReady || !showCheckpoints) "" else t.checkpoints.indices.filter { t.checkpoints[it].hazards.isNotEmpty() }.joinToString(",")
+        } ?: ""
+        val dataKey = trips.joinToString { it.route.title + it.route.durationSec } + "|$highlight|$showCheckpoints|$hazardKey"
         if (state.dataKey != dataKey) {
             state.dataKey = dataKey
             rebuild(mv, state, trips, highlight, showCheckpoints)
@@ -108,6 +112,20 @@ private fun rebuild(mv: MapView, state: MapState, trips: List<TripOption>, highl
             outlinePaint.color = if (emphasised) routeColor(i) else Color.argb(150, 120, 120, 120)
             outlinePaint.strokeWidth = if (emphasised) 11f else 7f
             outlinePaint.isAntiAlias = true
+        }
+    }
+    // road sections with a hazard (±15 min around each checkpoint) in red, on top of the route
+    if (showCheckpoints && highlight != null) {
+        val t = trips.getOrNull(highlight)
+        if (t != null && t.weatherReady) t.checkpoints.forEach { cp ->
+            if (cp.hazards.isEmpty()) return@forEach
+            val seg = Geo.simplify(t.route.timed.slice(cp.offsetSec - 900.0, cp.offsetSec + 900.0), 25.0)
+            if (seg.size >= 2) mv.overlays += Polyline(mv).apply {
+                setPoints(seg.map { GeoPoint(it.lat, it.lon) })
+                outlinePaint.color = Color.parseColor("#D32F2F")
+                outlinePaint.strokeWidth = 14f
+                outlinePaint.isAntiAlias = true
+            }
         }
     }
     val density = mv.resources.displayMetrics.density

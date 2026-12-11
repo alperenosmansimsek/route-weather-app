@@ -13,6 +13,8 @@ import com.routeweather.app.core.LatLon
 import com.routeweather.app.core.sampleEvery
 import com.routeweather.app.data.CarRoutes
 import com.routeweather.app.data.Flights
+import com.routeweather.app.data.Hazard
+import com.routeweather.app.data.Hazards
 import com.routeweather.app.data.NoRouteException
 import com.routeweather.app.data.Place
 import com.routeweather.app.data.Places
@@ -45,7 +47,9 @@ data class Checkpoint(
     val epochSec: Long,
     val pos: LatLon,
     val weather: WeatherAt? = null,
-)
+) {
+    val hazards: List<Hazard> get() = Hazards.of(weather)
+}
 
 data class TripOption(
     val route: RouteOption,
@@ -56,6 +60,25 @@ data class TripOption(
     val maxSnow: Int? get() = checkpoints.mapNotNull { it.weather?.takeIf { w -> w.isSnow }?.precipProbability }.maxOrNull()
     val minTemp: Double? get() = checkpoints.mapNotNull { it.weather?.tempC }.minOrNull()
     val maxTemp: Double? get() = checkpoints.mapNotNull { it.weather?.tempC }.maxOrNull()
+    val hazards: List<Hazard> get() = checkpoints.flatMap { it.hazards }.distinct().sortedBy { it.ordinal }
+}
+
+/** One candidate departure time and how the trip would look. */
+data class DepartureChoice(
+    val epochSec: Long,
+    val risk: Double,
+    val maxRain: Int,
+    val maxSnow: Int,
+    val hazards: List<Hazard>,
+)
+
+class DepartureScan(val option: Int, val currentEpoch: Long, val choices: List<DepartureChoice>) {
+    val current: DepartureChoice? get() = choices.firstOrNull { it.epochSec == currentEpoch }
+    /** Lowest risk; among (nearly) equal ones the closest to the chosen time. */
+    val best: DepartureChoice? get() {
+        val min = choices.minOfOrNull { it.risk } ?: return null
+        return choices.filter { it.risk <= min + 0.05 }.minByOrNull { kotlin.math.abs(it.epochSec - currentEpoch) }
+    }
 }
 
 /** What the search is doing right now, shown to the user step by step. */
@@ -116,6 +139,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val placeDone = mutableStateMapOf<String, Boolean>()
 
     var detailsIndex by mutableStateOf<Int?>(null)
+
+    var scan by mutableStateOf<DepartureScan?>(null)
+        private set
+    var scanning by mutableStateOf(false)
+        private set
+    var scanError by mutableStateOf<Msg?>(null)
+        private set
+    private var scanJob: Job? = null
 
     private var searchJob: Job? = null
     private val namesParent = SupervisorJob(viewModelScope.coroutineContext[Job])
@@ -191,6 +222,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         placeNames.clear(); placeDone.clear()
         options.clear()
         detailsIndex = null
+        scanJob?.cancel(); scan = null; scanning = false; scanError = null
 
         searchJob = viewModelScope.launch {
             try {
@@ -242,10 +274,62 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---------- best departure time ----------
+
+    /**
+     * Compares departures every hour from 6 h before to 24 h after the searched time (never in
+     * the past) for one route. The hourly data is downloaded once for all checkpoints and then
+     * evaluated for each candidate, so this costs about as much as one normal search.
+     */
+    fun findBestDeparture(option: Int) {
+        val trip = options.getOrNull(option) ?: return
+        val base = departureEpochSec
+        scanJob?.cancel()
+        scan = null; scanError = null; scanning = true
+        scanJob = viewModelScope.launch {
+            try {
+                val now = System.currentTimeMillis() / 1000
+                val candidates = (-6..24).map { base + it * 3600L }.filter { it >= now - 300 }
+                // at most ~20 places along the route; each stands for `step` checkpoints
+                val step = ((trip.checkpoints.size + 19) / 20).coerceAtLeast(1)
+                val points = trip.checkpoints.filterIndexed { i, _ -> i % step == 0 || i == trip.checkpoints.lastIndex }
+                val first = candidates.first(); val last = candidates.last()
+                val result = withContext(Dispatchers.IO) {
+                    val f = Weather.forecasts(points.map { Weather.Span(it.pos, first + it.offsetSec, last + it.offsetSec) })
+                    candidates.mapNotNull { dep ->
+                        val ws = points.indices.map { f[it].at(dep + points[it].offsetSec) }
+                        if (ws.any { it == null }) return@mapNotNull null // beyond the forecast range
+                        DepartureChoice(
+                            epochSec = dep,
+                            risk = ws.sumOf { Hazards.risk(it) } * step,
+                            maxRain = ws.filter { !it!!.isSnow }.maxOfOrNull { it!!.precipProbability ?: 0 } ?: 0,
+                            maxSnow = ws.filter { it!!.isSnow }.maxOfOrNull { it!!.precipProbability ?: 0 } ?: 0,
+                            hazards = ws.flatMap { Hazards.of(it) }.distinct().sortedBy { it.ordinal },
+                        )
+                    }
+                }
+                if (result.isEmpty()) scanError = { it.bestNoData } else scan = DepartureScan(option, base, result)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                scanError = { it.bestFailed }
+            } finally {
+                scanning = false
+            }
+        }
+    }
+
+    /** Takes a suggested departure time and searches again. */
+    fun useDeparture(epochSec: Long) {
+        departure = java.time.Instant.ofEpochSecond(epochSec).atZone(ZoneId.systemDefault()).toLocalDateTime()
+        search()
+    }
+
     // ---------- details ----------
 
     fun openDetails(index: Int) {
         detailsIndex = index
+        if (scan?.option != index) { scanJob?.cancel(); scan = null; scanning = false; scanError = null }
         loadNames(index)
     }
 

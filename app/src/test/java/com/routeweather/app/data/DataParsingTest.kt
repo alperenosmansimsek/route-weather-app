@@ -154,3 +154,44 @@ class DataParsingTest {
         assertEquals(0.0, s % 300, 1e-9)
     }
 }
+
+class HazardsTest {
+    private fun w(t: Double, p: Int, code: Int = 61, mm: Double = 0.5, snowP: Int? = 0, gust: Double? = 20.0, vis: Double? = 20000.0) =
+        WeatherAt(t, p, mm, code, true, snowProbability = snowP, gustKmh = gust, visibilityM = vis)
+
+    @Test fun dry_mild_weather_has_no_hazards() {
+        org.junit.Assert.assertTrue(Hazards.of(w(12.0, 10, code = 2)).isEmpty())
+    }
+
+    @Test fun cold_rain_is_ice_risk() {
+        org.junit.Assert.assertEquals(listOf(Hazard.ICE), Hazards.of(w(0.5, 60)))
+    }
+
+    @Test fun likely_snow_is_snow_not_ice() {
+        org.junit.Assert.assertEquals(listOf(Hazard.SNOW), Hazards.of(w(-2.0, 70, code = 73, snowP = 60)))
+    }
+
+    @Test fun gusts_fog_and_heavy_rain() {
+        val h = Hazards.of(w(8.0, 80, code = 65, mm = 6.0, gust = 75.0, vis = 400.0))
+        org.junit.Assert.assertEquals(listOf(Hazard.HEAVY_RAIN, Hazard.WIND, Hazard.FOG), h)
+    }
+
+    @Test fun risk_adds_severity_and_chance() {
+        org.junit.Assert.assertEquals(3.6, Hazards.risk(w(0.0, 60)), 1e-9)
+        org.junit.Assert.assertEquals(0.1, Hazards.risk(w(12.0, 10, code = 2)), 1e-9)
+    }
+}
+
+class FogConsensusTest {
+    @Test fun one_model_alone_does_not_make_fog() {
+        val h = org.json.JSONObject(
+            """{"time":[1000000800],
+            "temperature_2m_a":[1.0],"weather_code_a":[45],"visibility_a":[200.0],
+            "temperature_2m_b":[1.0],"weather_code_b":[3],"visibility_b":[8000.0],
+            "temperature_2m_c":[1.0],"weather_code_c":[3]}""",
+        )
+        val w = Weather.consensus(h, 1000000800, listOf("a", "b", "c"))!!
+        org.junit.Assert.assertEquals(8000.0, w.visibilityM!!, 1e-9)
+        org.junit.Assert.assertFalse(Hazards.of(w).contains(Hazard.FOG))
+    }
+}

@@ -20,6 +20,8 @@ data class WeatherAt(
     val isDay: Boolean,
     val snowProbability: Int? = null, // % chance that it is snow
     val snowCm: Double? = null,       // fresh snow in that hour
+    val gustKmh: Double? = null,      // wind gusts at 10 m
+    val visibilityM: Double? = null,
 ) {
     /**
      * Like Google: one "chance of precipitation", labelled as snow when snow is the expected type
@@ -51,40 +53,6 @@ object Weather {
     const val FORECAST_DAYS = 16
     private const val CHUNK = 40
 
-    fun fetch(queries: List<WeatherQuery>): List<WeatherAt?> {
-        val out = arrayOfNulls<WeatherAt>(queries.size)
-        val lastForecastDay = LocalDate.now(ZoneOffset.UTC).plusDays(FORECAST_DAYS - 1L)
-        queries.indices.chunked(CHUNK).forEach { idx ->
-            val chunk = idx.map { queries[it] }
-            val days = chunk.map { Instant.ofEpochSecond(it.epochSec).atZone(ZoneOffset.UTC).toLocalDate() }
-            val start = days.min().coerceAtMost(lastForecastDay)
-            // +1 day so 23:30 can interpolate towards 00:00 of the next day
-            val end = days.max().plusDays(1).coerceAtMost(lastForecastDay).coerceAtLeast(start)
-            val url = "https://api.open-meteo.com/v1/forecast" +
-                "?latitude=" + chunk.joinToString(",") { String.format(Locale.US, "%.4f", it.pos.lat) } +
-                "&longitude=" + chunk.joinToString(",") { String.format(Locale.US, "%.4f", it.pos.lon) } +
-                "&hourly=temperature_2m,precipitation_probability,precipitation,snowfall,weather_code,is_day" +
-                "&models=" + MODELS.joinToString(",") +
-                "&timezone=GMT&timeformat=unixtime&start_date=$start&end_date=$end"
-            val body = Http.getFirst(listOf(url), 30_000)
-            val locations: List<JSONObject> = body.trimStart().let { t ->
-                if (t.startsWith("[")) JSONArray(t).let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
-                else listOf(JSONObject(t))
-            }
-            idx.forEachIndexed { k, qi ->
-                out[qi] = locations.getOrNull(k)?.let { consensus(it.getJSONObject("hourly"), queries[qi].epochSec) }
-            }
-        }
-        // Each extra source is optional: if it fails (rate limit, server down) the model average stays.
-        val ens = try { fetchEnsembleProbabilities(queries) } catch (e: Exception) { null }
-        val wn = try { fetchWeatherNext(queries) } catch (e: Exception) { null }
-        for (i in out.indices) {
-            val w = out[i] ?: continue
-            out[i] = combine(w, ens?.get(i), wn?.get(i))
-        }
-        return out.toList()
-    }
-
     /**
      * Ensemble threshold for "chance of precipitation". Compared with Google Search's hourly
      * numbers, 0.254 mm (the US "measurable" definition) came out ~9 points too high;
@@ -95,32 +63,84 @@ object Weather {
     const val WN_THRESHOLD_MM = 0.7
     private const val ENSEMBLE_CHUNK = 20
 
+    /** A place and the time range we need forecasts for there. */
+    data class Span(val pos: LatLon, val fromEpoch: Long, val toEpoch: Long)
+
     /**
-     * Chance of rain = share of ensemble members (ECMWF 51 + NOAA GEFS 31 slightly different
-     * forecasts) that give at least [RAIN_THRESHOLD_MM] in that hour.
+     * Downloaded hourly data for one place. It can be evaluated at any time in its range,
+     * so many departure times can be compared without downloading again.
      */
-    private fun fetchEnsembleProbabilities(queries: List<WeatherQuery>): List<Chances?> {
-        val out = arrayOfNulls<Chances>(queries.size)
-        val lastDay = LocalDate.now(ZoneOffset.UTC).plusDays(14)
-        queries.indices.chunked(ENSEMBLE_CHUNK).forEach { idx ->
-            val chunk = idx.map { queries[it] }
-            val days = chunk.map { Instant.ofEpochSecond(it.epochSec).atZone(ZoneOffset.UTC).toLocalDate() }
-            val start = days.min()
+    class PointForecast internal constructor(
+        private val det: JSONObject?,
+        private val ens: JSONObject?,
+        private val wn: JSONObject?,
+    ) {
+        fun at(epochSec: Long): WeatherAt? {
+            val w = det?.let { consensus(it, epochSec) } ?: return null
+            return combine(w, ens?.let { ensembleChances(it, epochSec) }, wn?.let { weatherNextAt(it, epochSec) })
+        }
+    }
+
+    /** Weather at each (place, time). */
+    fun fetch(queries: List<WeatherQuery>): List<WeatherAt?> {
+        val f = forecasts(queries.map { Span(it.pos, it.epochSec, it.epochSec) })
+        return queries.indices.map { f[it].at(queries[it].epochSec) }
+    }
+
+    /**
+     * Downloads the hourly data for each span: the five models (required), plus the
+     * ECMWF+GEFS ensemble and Google WeatherNext 3 (optional: if one fails because of a
+     * rate limit or an outage, the model average is used for it).
+     */
+    fun forecasts(spans: List<Span>): List<PointForecast> {
+        val det = hourly(
+            "https://api.open-meteo.com/v1/forecast",
+            "temperature_2m,precipitation_probability,precipitation,snowfall,weather_code,is_day,wind_gusts_10m,visibility",
+            "&models=" + MODELS.joinToString(","), spans, CHUNK, FORECAST_DAYS, 30_000,
+        )
+        val ens = try {
+            hourly(
+                "https://ensemble-api.open-meteo.com/v1/ensemble", "precipitation,snowfall",
+                "&models=ecmwf_ifs025,gfs025", spans, ENSEMBLE_CHUNK, ENSEMBLE_DAYS, 60_000,
+            )
+        } catch (e: Exception) { null }
+        val wn = try {
+            hourly(
+                "https://ensemble-api.open-meteo.com/v1/ensemble",
+                "temperature_2m," + WN_PCT.joinToString(",") { "precipitation_p$it" },
+                "&models=google_weathernext3_ensemble_mean", spans, ENSEMBLE_CHUNK, WN_DAYS, 60_000,
+            )
+        } catch (e: Exception) { null }
+        return spans.indices.map { PointForecast(det[it], ens?.get(it), wn?.get(it)) }
+    }
+
+    private const val ENSEMBLE_DAYS = 15
+
+    private fun day(epochSec: Long): LocalDate = Instant.ofEpochSecond(epochSec).atZone(ZoneOffset.UTC).toLocalDate()
+
+    /** One request per [chunk] places; returns each place's "hourly" object (null when out of range). */
+    private fun hourly(
+        base: String, vars: String, extra: String, spans: List<Span>, chunk: Int, maxDays: Int, timeoutMs: Int,
+    ): List<JSONObject?> {
+        val out = arrayOfNulls<JSONObject>(spans.size)
+        val lastDay = LocalDate.now(ZoneOffset.UTC).plusDays(maxDays - 1L)
+        spans.indices.chunked(chunk).forEach { idx ->
+            val c = idx.map { spans[it] }
+            val start = c.minOf { day(it.fromEpoch) }
             if (start.isAfter(lastDay)) return@forEach
-            val end = days.max().plusDays(1).coerceAtMost(lastDay).coerceAtLeast(start)
-            val url = "https://ensemble-api.open-meteo.com/v1/ensemble" +
-                "?latitude=" + chunk.joinToString(",") { String.format(Locale.US, "%.4f", it.pos.lat) } +
-                "&longitude=" + chunk.joinToString(",") { String.format(Locale.US, "%.4f", it.pos.lon) } +
-                "&hourly=precipitation,snowfall&models=ecmwf_ifs025,gfs025" +
+            // +1 day so 23:30 can interpolate towards 00:00 of the next day
+            val end = c.maxOf { day(it.toEpoch) }.plusDays(1).coerceAtMost(lastDay).coerceAtLeast(start)
+            val url = base +
+                "?latitude=" + c.joinToString(",") { String.format(Locale.US, "%.4f", it.pos.lat) } +
+                "&longitude=" + c.joinToString(",") { String.format(Locale.US, "%.4f", it.pos.lon) } +
+                "&hourly=" + vars + extra +
                 "&timezone=GMT&timeformat=unixtime&start_date=$start&end_date=$end"
-            val body = Http.getFirst(listOf(url), 60_000)
+            val body = Http.getFirst(listOf(url), timeoutMs)
             val locations: List<JSONObject> = body.trimStart().let { t ->
                 if (t.startsWith("[")) JSONArray(t).let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
                 else listOf(JSONObject(t))
             }
-            idx.forEachIndexed { k, qi ->
-                out[qi] = locations.getOrNull(k)?.let { ensembleChances(it.getJSONObject("hourly"), queries[qi].epochSec) }
-            }
+            idx.forEachIndexed { k, qi -> out[qi] = locations.getOrNull(k)?.optJSONObject("hourly") }
         }
         return out.toList()
     }
@@ -164,34 +184,6 @@ object Weather {
 
     private const val WN_DAYS = 15
     private val WN_PCT = listOf(10, 25, 50, 75, 90)
-
-    /** Google WeatherNext 3 ensemble mean temperature and precipitation percentiles. */
-    private fun fetchWeatherNext(queries: List<WeatherQuery>): List<Wn?> {
-        val out = arrayOfNulls<Wn>(queries.size)
-        val lastDay = LocalDate.now(ZoneOffset.UTC).plusDays(WN_DAYS - 1L)
-        queries.indices.chunked(ENSEMBLE_CHUNK).forEach { idx ->
-            val chunk = idx.map { queries[it] }
-            val days = chunk.map { Instant.ofEpochSecond(it.epochSec).atZone(ZoneOffset.UTC).toLocalDate() }
-            val start = days.min()
-            if (start.isAfter(lastDay)) return@forEach
-            val end = days.max().plusDays(1).coerceAtMost(lastDay).coerceAtLeast(start)
-            val url = "https://ensemble-api.open-meteo.com/v1/ensemble" +
-                "?latitude=" + chunk.joinToString(",") { String.format(Locale.US, "%.4f", it.pos.lat) } +
-                "&longitude=" + chunk.joinToString(",") { String.format(Locale.US, "%.4f", it.pos.lon) } +
-                "&hourly=temperature_2m," + WN_PCT.joinToString(",") { "precipitation_p$it" } +
-                "&models=google_weathernext3_ensemble_mean" +
-                "&timezone=GMT&timeformat=unixtime&start_date=$start&end_date=$end"
-            val body = Http.getFirst(listOf(url), 60_000)
-            val locations: List<JSONObject> = body.trimStart().let { t ->
-                if (t.startsWith("[")) JSONArray(t).let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
-                else listOf(JSONObject(t))
-            }
-            idx.forEachIndexed { k, qi ->
-                out[qi] = locations.getOrNull(k)?.let { weatherNextAt(it.getJSONObject("hourly"), queries[qi].epochSec) }
-            }
-        }
-        return out.toList()
-    }
 
     internal fun weatherNextAt(hourly: JSONObject, epochSec: Long): Wn? {
         val time = hourly.getJSONArray("time")
@@ -289,6 +281,8 @@ object Weather {
         val probs = each.mapNotNull { it.precipProbability }
         val mm = each.mapNotNull { it.precipMm }
         val snow = each.mapNotNull { it.snowCm }
+        val gust = each.mapNotNull { it.gustKmh }
+        val vis = each.mapNotNull { it.visibilityM }.sorted()
         // middle weather code (codes grow with severity: clear < cloudy < drizzle < rain < snow < showers < storm)
         val codes = each.map { it.code }.sorted()
         return WeatherAt(
@@ -298,6 +292,8 @@ object Weather {
             code = codes[(codes.size - 1) / 2],
             isDay = each.first().isDay,
             snowCm = if (snow.isEmpty()) null else snow.average(),
+            gustKmh = if (gust.isEmpty()) null else gust.average(),
+            visibilityM = if (vis.isEmpty()) null else vis[vis.size / 2], // upper median: fog only when the models agree
         )
     }
 
@@ -331,6 +327,8 @@ object Weather {
             code = code.toInt(),
             isDay = (num("is_day", nearest) ?: 1.0) >= 0.5,
             snowCm = num("snowfall", i),
+            gustKmh = blend("wind_gusts_10m"),
+            visibilityM = blend("visibility"),
         )
     }
 

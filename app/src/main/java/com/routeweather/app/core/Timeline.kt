@@ -26,6 +26,16 @@ class TimedPath(val path: List<LatLon>, val cumTimeSec: DoubleArray) {
         return Geo.lerp(path[lo - 1], path[lo], f)
     }
 
+    /** The part of the path travelled between [t1] and [t2] seconds (for highlighting on the map). */
+    fun slice(t1: Double, t2: Double): List<LatLon> {
+        val a = t1.coerceIn(0.0, totalSec); val b = t2.coerceIn(a, totalSec)
+        val out = ArrayList<LatLon>()
+        out += positionAt(a)
+        for (i in cumTimeSec.indices) if (cumTimeSec[i] > a && cumTimeSec[i] < b) out += path[i]
+        out += positionAt(b)
+        return out
+    }
+
     companion object {
         /**
          * Builds the time profile of a road route.
