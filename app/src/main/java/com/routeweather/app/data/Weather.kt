@@ -38,8 +38,12 @@ val SNOW_CODES = setOf(71, 73, 75, 77, 85, 86)
 data class WeatherQuery(val pos: LatLon, val epochSec: Long)
 
 /**
- * Hourly forecasts from Open-Meteo (free, no key). It combines the big national weather models
- * (ECMWF, DWD ICON, NOAA GFS, Météo-France, ...) and picks the best one for each location.
+ * Hourly forecasts from Open-Meteo (free, no key).
+ * - Temperature: Google WeatherNext 3 (the AI model behind Google's own weather); falls back to
+ *   the mean of five national models (ECMWF, ICON, GFS, GEM, UKMO).
+ * - Chance of precipitation: average of two estimates, tuned against Google Search's hourly
+ *   numbers (25 cities, 600 hours): ECMWF+GEFS ensemble share with ≥ 0.5 mm, and the
+ *   WeatherNext 3 probability of ≥ 0.7 mm (from its percentiles).
  * Values are interpolated to the exact minute (e.g. 14:30 sits between the 14:00 and 15:00 forecasts).
  */
 object Weather {
@@ -71,26 +75,24 @@ object Weather {
                 out[qi] = locations.getOrNull(k)?.let { consensus(it.getJSONObject("hourly"), queries[qi].epochSec) }
             }
         }
-        // Better rain/snow chance from ensembles; if that fails (rate limit, server down) keep the model average.
-        try {
-            val ens = fetchEnsembleProbabilities(queries)
-            for (i in out.indices) {
-                val w = out[i] ?: continue
-                val c = ens[i] ?: continue
-                out[i] = withChances(w, c)
-            }
-        } catch (e: Exception) {
-            // fallback already in place
+        // Each extra source is optional: if it fails (rate limit, server down) the model average stays.
+        val ens = try { fetchEnsembleProbabilities(queries) } catch (e: Exception) { null }
+        val wn = try { fetchWeatherNext(queries) } catch (e: Exception) { null }
+        for (i in out.indices) {
+            val w = out[i] ?: continue
+            out[i] = combine(w, ens?.get(i), wn?.get(i))
         }
         return out.toList()
     }
 
     /**
-     * Rain threshold used for "chance of rain": 0.01 inch = 0.254 mm, the US/weather.com
-     * definition of measurable precipitation (what Google shows). Open-Meteo's own probability
-     * uses 0.1 mm, which also counts trace drizzle and comes out much higher than Google.
+     * Ensemble threshold for "chance of precipitation". Compared with Google Search's hourly
+     * numbers, 0.254 mm (the US "measurable" definition) came out ~9 points too high;
+     * 0.5 mm is unbiased. Light trace drizzle is not counted, as on Google.
      */
-    const val RAIN_THRESHOLD_MM = 0.254
+    const val RAIN_THRESHOLD_MM = 0.5
+    /** Threshold for the WeatherNext 3 percentile-based probability. */
+    const val WN_THRESHOLD_MM = 0.7
     private const val ENSEMBLE_CHUNK = 20
 
     /**
@@ -123,7 +125,25 @@ object Weather {
         return out.toList()
     }
 
-    /** Applies ensemble chances and keeps the icon consistent with them. */
+    /** Google WeatherNext 3 values for one point in time. */
+    data class Wn(val tempC: Double?, val precipChance: Double?)
+
+    /** Merges the optional ensemble and WeatherNext estimates into the model-average result. */
+    internal fun combine(w: WeatherAt, ens: Chances?, wn: Wn?): WeatherAt {
+        val base = wn?.tempC?.let { w.copy(tempC = it) } ?: w
+        val parts = listOfNotNull(ens?.precip?.toDouble(), wn?.precipChance)
+        if (parts.isEmpty()) return base
+        val precip = parts.average().roundToInt()
+        // share of the wet forecasts that bring snow: from the ensemble members, else from the models
+        val snowShare = when {
+            ens != null && ens.precip > 0 -> ens.snow.toDouble() / ens.precip
+            ens != null -> 0.0
+            else -> if (w.code in SNOW_CODES || (w.snowCm ?: 0.0) >= 0.2) 1.0 else 0.0
+        }
+        return withChances(base, Chances(precip, (precip * snowShare).roundToInt()))
+    }
+
+    /** Applies the final chances and keeps the icon consistent with them. */
     internal fun withChances(w: WeatherAt, c: Chances): WeatherAt {
         val updated = w.copy(precipProbability = c.precip, snowProbability = c.snow)
         val code = when {
@@ -141,6 +161,74 @@ object Weather {
     }
 
     data class Chances(val precip: Int, val snow: Int)
+
+    private const val WN_DAYS = 15
+    private val WN_PCT = listOf(10, 25, 50, 75, 90)
+
+    /** Google WeatherNext 3 ensemble mean temperature and precipitation percentiles. */
+    private fun fetchWeatherNext(queries: List<WeatherQuery>): List<Wn?> {
+        val out = arrayOfNulls<Wn>(queries.size)
+        val lastDay = LocalDate.now(ZoneOffset.UTC).plusDays(WN_DAYS - 1L)
+        queries.indices.chunked(ENSEMBLE_CHUNK).forEach { idx ->
+            val chunk = idx.map { queries[it] }
+            val days = chunk.map { Instant.ofEpochSecond(it.epochSec).atZone(ZoneOffset.UTC).toLocalDate() }
+            val start = days.min()
+            if (start.isAfter(lastDay)) return@forEach
+            val end = days.max().plusDays(1).coerceAtMost(lastDay).coerceAtLeast(start)
+            val url = "https://ensemble-api.open-meteo.com/v1/ensemble" +
+                "?latitude=" + chunk.joinToString(",") { String.format(Locale.US, "%.4f", it.pos.lat) } +
+                "&longitude=" + chunk.joinToString(",") { String.format(Locale.US, "%.4f", it.pos.lon) } +
+                "&hourly=temperature_2m," + WN_PCT.joinToString(",") { "precipitation_p$it" } +
+                "&models=google_weathernext3_ensemble_mean" +
+                "&timezone=GMT&timeformat=unixtime&start_date=$start&end_date=$end"
+            val body = Http.getFirst(listOf(url), 60_000)
+            val locations: List<JSONObject> = body.trimStart().let { t ->
+                if (t.startsWith("[")) JSONArray(t).let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
+                else listOf(JSONObject(t))
+            }
+            idx.forEachIndexed { k, qi ->
+                out[qi] = locations.getOrNull(k)?.let { weatherNextAt(it.getJSONObject("hourly"), queries[qi].epochSec) }
+            }
+        }
+        return out.toList()
+    }
+
+    internal fun weatherNextAt(hourly: JSONObject, epochSec: Long): Wn? {
+        val time = hourly.getJSONArray("time")
+        if (time.length() == 0) return null
+        val pos = (epochSec - time.getLong(0)) / 3600.0
+        val i = floor(pos).toInt()
+        if (i < 0 || i >= time.length()) return null
+        val j = (i + 1).coerceAtMost(time.length() - 1)
+        val f = pos - i
+        fun num(name: String, k: Int): Double? =
+            hourly.optJSONArray(name)?.let { a -> if (k < a.length() && !a.isNull(k)) a.getDouble(k) else null }
+        fun blend(a: Double?, b: Double?) = if (a == null) b else if (b == null) a else a + (b - a) * f
+        fun chance(k: Int): Double? {
+            val v = WN_PCT.map { num("precipitation_p$it", k) ?: return null }
+            return percentileChance(v, WN_THRESHOLD_MM)
+        }
+        val t = blend(num("temperature_2m", i), num("temperature_2m", j))
+        val p = blend(chance(i), chance(j))
+        return if (t == null && p == null) null else Wn(t, p)
+    }
+
+    /**
+     * P(precipitation ≥ [th]) in % from the 10/25/50/75/90th percentiles, by linear
+     * interpolation of the distribution between them.
+     */
+    internal fun percentileChance(v: List<Double>, th: Double): Double {
+        val q = listOf(0.10, 0.25, 0.50, 0.75, 0.90)
+        if (v[0] >= th) return 95.0
+        if (v[4] < th) return 10.0 * v[4] / th
+        for (k in 0 until 4) {
+            if (v[k] < th && th <= v[k + 1]) {
+                val cdf = q[k] + (q[k + 1] - q[k]) * (th - v[k]) / (v[k + 1] - v[k])
+                return 100.0 * (1 - cdf)
+            }
+        }
+        return 50.0
+    }
 
     /** Share (%) of members with ≥ threshold at [epochSec], blended between the surrounding hours. */
     internal fun ensembleProbability(hourly: JSONObject, epochSec: Long): Int? = ensembleChances(hourly, epochSec)?.precip

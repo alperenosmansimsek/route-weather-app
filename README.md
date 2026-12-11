@@ -60,9 +60,24 @@ Route Weather is a free Android app for road trips and flights, in English and T
 1. **Routes.** Real driving routes with up to three alternatives come from OSRM (OpenStreetMap). Flights are estimated between the nearest suitable airports along a *great-circle* path, the curved line real aircraft fly on a round Earth.
 2. **Timeline.** The travel time of every road segment is used to place you on the map every 30 minutes, so slow mountain roads and fast motorways are both reflected correctly.
 3. **Forecasts.** For each position and time:
-   - **Temperature and condition** are the average of five global models (ECMWF, DWD ICON, NOAA GFS, Environment Canada GEM, UK Met Office), which is more reliable than any single model.
-   - **Chance of precipitation** is the share of 82 ensemble forecasts (ECMWF 51 + NOAA GEFS 31) that bring at least 0.254 mm in that hour. That threshold is the "measurable precipitation" definition behind the percentages weather.com and Google show.
+   - **Temperature** comes from **Google WeatherNext 3**, the AI model behind Google's own weather, via Open-Meteo. If it is unavailable, the app falls back to the average of five global models (ECMWF, DWD ICON, NOAA GFS, Environment Canada GEM, UK Met Office). The **condition** (cloudy, rain, snow…) is the middle value of those five models.
+   - **Chance of precipitation** is the average of two estimates:
+     - the share of 82 ensemble forecasts (ECMWF 51 + NOAA GEFS 31) that bring at least 0.5 mm in that hour,
+     - the WeatherNext 3 probability of at least 0.7 mm, read from its percentiles.
    - **Rain or snow:** an ensemble forecast counts as snow when at least half of its precipitation falls as snow. When most wet forecasts are snowy, the app shows ❄️ with the snow chance and the expected snowfall in cm.
+
+### Checked against Google
+
+These settings were chosen by measuring them against the hourly forecasts Google Search showed for 25 cities in Turkey and Europe (600 hours, December 2026):
+
+| | Before | Now |
+|---|---|---|
+| Temperature, average difference | 0.69 °C | **0.40 °C** |
+| Temperature, same whole degree | 45 % | **61 %** |
+| Chance of precipitation, average difference | 10.8 points | **7.3 points** |
+| Dry hours shown within ±10 points of Google | 85 % | **94 %** |
+
+The largest remaining differences are in hours where Google expects rain (≥ 30 %): there the app is on average about 8 points lower. Google combines its model with live observations and its own post-processing, which free data cannot fully reproduce.
 4. **Experience.**
    - The screen fills in step by step (routes → positions → weather), so the route is visible within a second.
    - A map shows the route and every checkpoint.
@@ -86,7 +101,7 @@ No API keys, accounts or paid cloud services are needed.
 | Place search | [Photon](https://photon.komoot.io) (OpenStreetMap), fallback: Open-Meteo geocoding |
 | Nearest town per checkpoint | Photon reverse geocoding |
 | Driving routes | [OSRM](https://project-osrm.org) on routing.openstreetmap.de, fallback: router.project-osrm.org |
-| Forecasts and ensembles | [Open-Meteo](https://open-meteo.com) |
+| Forecasts, ensembles and Google WeatherNext 3 | [Open-Meteo](https://open-meteo.com) |
 | Map tiles | OpenStreetMap via [osmdroid](https://github.com/osmdroid/osmdroid) |
 | Airports | [OurAirports](https://ourairports.com) (bundled, offline) |
 

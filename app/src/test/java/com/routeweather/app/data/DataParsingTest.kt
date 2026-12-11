@@ -52,12 +52,12 @@ class DataParsingTest {
         assertEquals(51, w.code) // middle of [3, 51, 61, 61]
     }
 
-    @Test fun ensemble_probability_counts_members_above_0_254mm() {
+    @Test fun ensemble_probability_counts_members_above_threshold() {
         val t = 1000000800L
-        // 20 members: hour 0 → 5 wet (25%), hour 1 → 15 wet (75%). 0.2 mm is drizzle below the threshold.
+        // 20 members: hour 0 → 5 wet (25%), hour 1 → 15 wet (75%). 0.4 mm is light drizzle below the threshold.
         val sb = StringBuilder("""{"time":[$t,${t + 3600}]""")
         for (m in 1..20) {
-            val h0 = if (m <= 5) 0.3 else 0.2
+            val h0 = if (m <= 5) 0.6 else 0.4
             val h1 = if (m <= 15) 1.0 else 0.0
             sb.append(""","precipitation_member${m}_x":[$h0,$h1]""")
         }
@@ -91,6 +91,33 @@ class DataParsingTest {
         assertFalse(w.isSnow)
         assertEquals(61, w.code)
         assertEquals(70, w.precipProbability)
+    }
+
+    @Test fun percentile_chance() {
+        val v = listOf(0.0, 0.0, 0.2, 0.9, 1.5) // p10..p90
+        assertEquals(32.14, Weather.percentileChance(v, 0.7), 0.01) // 5/7 of the way from p50 (0.2) to p75 (0.9)
+        assertEquals(95.0, Weather.percentileChance(listOf(1.0, 2.0, 3.0, 4.0, 5.0), 0.7), 1e-9)
+        assertEquals(5.0, Weather.percentileChance(listOf(0.0, 0.0, 0.0, 0.1, 0.35), 0.7), 1e-9)
+    }
+
+    @Test fun combine_uses_weathernext_temperature_and_averages_chances() {
+        val w = WeatherAt(10.0, 80, 1.0, 61, true)
+        val r = Weather.combine(w, Weather.Chances(precip = 40, snow = 0), Weather.Wn(tempC = 8.4, precipChance = 60.0))
+        assertEquals(8.4, r.tempC, 1e-9)
+        assertEquals(50, r.precipProbability)
+        assertFalse(r.isSnow)
+        // ensemble unavailable: WeatherNext alone
+        assertEquals(20, Weather.combine(w, null, Weather.Wn(null, 20.0)).precipProbability)
+        // nothing extra: unchanged
+        assertEquals(w, Weather.combine(w, null, null))
+    }
+
+    @Test fun combine_keeps_snow_share_from_ensemble() {
+        val w = WeatherAt(-3.0, 50, 2.0, 73, true, snowCm = 1.5)
+        val r = Weather.combine(w, Weather.Chances(precip = 60, snow = 45), Weather.Wn(-2.0, 40.0))
+        assertEquals(50, r.precipProbability)
+        assertEquals(38, r.snowProbability) // 50 × 45/60
+        assertTrue(r.isSnow)
     }
 
     @Test fun ensemble_probability_null_with_too_few_members() {
