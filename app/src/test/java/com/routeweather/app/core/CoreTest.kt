@@ -94,3 +94,28 @@ class CoreTest {
         assertEquals(Geo.distanceM(istanbul, warsaw) / 2, Geo.distanceM(istanbul, mid), 15_000.0)
     }
 }
+
+class LocateTest {
+    private val route = TimedPath(
+        listOf(LatLon(40.0, 30.0), LatLon(40.0, 30.1), LatLon(40.0, 30.2)),
+        doubleArrayOf(0.0, 600.0, 1800.0),
+    )
+
+    @Test fun point_on_route_gets_its_travel_time() {
+        val l = route.locate(LatLon(40.0, 30.05))
+        org.junit.Assert.assertEquals(300.0, l.timeSec, 1.0)
+        org.junit.Assert.assertTrue(l.distanceM < 1.0)
+    }
+
+    @Test fun point_beside_route_is_projected_and_distance_reported() {
+        val l = route.locate(LatLon(40.01, 30.15)) // ~1.1 km north of the second segment
+        org.junit.Assert.assertEquals(1200.0, l.timeSec, 1.0)
+        org.junit.Assert.assertEquals(1105.0, l.distanceM, 20.0)
+        org.junit.Assert.assertEquals(1, l.index)
+    }
+
+    @Test fun search_can_start_later_on_the_route() {
+        val l = route.locate(LatLon(40.0, 30.0), fromIndex = 1)
+        org.junit.Assert.assertEquals(600.0, l.timeSec, 1.0)
+    }
+}

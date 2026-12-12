@@ -1,6 +1,10 @@
 package com.routeweather.app
 
+import android.annotation.SuppressLint
 import android.app.Application
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Looper
 import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -62,6 +66,16 @@ data class TripOption(
     val maxTemp: Double? get() = checkpoints.mapNotNull { it.weather?.tempC }.maxOrNull()
     val hazards: List<Hazard> get() = checkpoints.flatMap { it.hazards }.distinct().sortedBy { it.ordinal }
 }
+
+/** Live trip state: where the traveller is on the route and when they will arrive. */
+data class LiveState(
+    val option: Int,
+    val pos: LatLon? = null,          // null until the first GPS fix
+    val progressSec: Double = 0.0,    // travel time already covered on the route
+    val offRouteM: Double = 0.0,
+    val etaEpoch: Long = 0,
+    val delaySec: Long = 0,           // + late, − early compared with the plan
+)
 
 /** One candidate departure time and how the trip would look. */
 data class DepartureChoice(
@@ -148,6 +162,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private set
     private var scanJob: Job? = null
 
+    var live by mutableStateOf<LiveState?>(null)
+        private set
+    var liveError by mutableStateOf<Msg?>(null)
+        private set
+    private var locationManager: LocationManager? = null
+    private var listener: LocationListener? = null
+    private var liveIndex = 0          // path segment of the last fix, to follow the route forwards
+    private var weatherShiftSec = 0L   // timing shift used for the weather currently shown
+    private var weatherAtMs = 0L
+    private var liveWeatherJob: Job? = null
+
     private var searchJob: Job? = null
     private val namesParent = SupervisorJob(viewModelScope.coroutineContext[Job])
     private val nameGate = Semaphore(3)
@@ -223,6 +248,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         options.clear()
         detailsIndex = null
         scanJob?.cancel(); scan = null; scanning = false; scanError = null
+        stopLive()
 
         searchJob = viewModelScope.launch {
             try {
@@ -323,6 +349,97 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun useDeparture(epochSec: Long) {
         departure = java.time.Instant.ofEpochSecond(epochSec).atZone(ZoneId.systemDefault()).toLocalDateTime()
         search()
+    }
+
+    // ---------- live trip ----------
+
+    /** Starts following the phone's GPS along route [option] (location permission already granted). */
+    @SuppressLint("MissingPermission")
+    fun startLive(option: Int) {
+        stopLive()
+        liveError = null
+        val lm = getApplication<Application>().getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER).filter {
+            try { lm.isProviderEnabled(it) } catch (e: Exception) { false }
+        }
+        if (providers.isEmpty()) { liveError = { it.liveNoGps }; return }
+        val l = LocationListener { loc -> onFix(LatLon(loc.latitude, loc.longitude)) }
+        try {
+            providers.forEach { lm.requestLocationUpdates(it, 10_000L, 30f, l, Looper.getMainLooper()) }
+        } catch (e: SecurityException) {
+            liveError = { it.liveDenied }; return
+        }
+        locationManager = lm; listener = l
+        liveIndex = 0; weatherShiftSec = 0; weatherAtMs = 0
+        live = LiveState(option)
+        providers.firstNotNullOfOrNull { lm.getLastKnownLocation(it) }
+            ?.takeIf { System.currentTimeMillis() - it.time < 5 * 60_000 }
+            ?.let { onFix(LatLon(it.latitude, it.longitude)) }
+    }
+
+    fun stopLive() {
+        listener?.let { l -> try { locationManager?.removeUpdates(l) } catch (e: Exception) { } }
+        listener = null; locationManager = null
+        liveWeatherJob?.cancel()
+        live = null
+    }
+
+    fun livePermissionDenied() { liveError = { it.liveDenied } }
+
+    override fun onCleared() {
+        stopLive()
+        super.onCleared()
+    }
+
+    private fun onFix(pos: LatLon) {
+        val state = live ?: return
+        val option = state.option
+        val trip = options.getOrNull(option) ?: return
+        val route = trip.route.timed
+        viewModelScope.launch {
+            val located = withContext(Dispatchers.Default) {
+                // follow the route forwards; search everything again if we seem to have left it
+                route.locate(pos, (liveIndex - 20).coerceAtLeast(0)).let { if (it.distanceM > 2_000) route.locate(pos) else it }
+            }
+            if (live?.option != option) return@launch
+            liveIndex = located.index
+            val now = System.currentTimeMillis() / 1000
+            val progress = located.timeSec
+            val eta = now + (route.totalSec - progress).toLong()
+            val planned = departureEpochSec + route.totalSec.toLong()
+            live = LiveState(option, pos, progress, located.distanceM, eta, eta - planned)
+            retime(option, now, progress)
+        }
+    }
+
+    /** Moves the remaining checkpoints to the new times; refreshes their weather when the shift is large. */
+    private fun retime(option: Int, now: Long, progress: Double) {
+        val trip = options.getOrNull(option) ?: return
+        val shift = now - progress.toLong() - departureEpochSec // how much later than planned we are at this point
+        val moved = trip.checkpoints.map { cp ->
+            if (cp.offsetSec > progress) cp.copy(epochSec = departureEpochSec + shift + cp.offsetSec) else cp
+        }
+        options[option] = trip.copy(checkpoints = moved)
+        val stale = System.currentTimeMillis() - weatherAtMs > 20 * 60_000
+        if ((kotlin.math.abs(shift - weatherShiftSec) < 600 && !stale) || liveWeatherJob?.isActive == true) return
+        weatherShiftSec = shift; weatherAtMs = System.currentTimeMillis()
+        liveWeatherJob = viewModelScope.launch {
+            try {
+                val remaining = moved.withIndex().filter { it.value.offsetSec > progress }
+                val ws = withContext(Dispatchers.IO) { Weather.fetch(remaining.map { WeatherQuery(it.value.pos, it.value.epochSec) }) }
+                val cur = options.getOrNull(option) ?: return@launch
+                val updated = cur.checkpoints.toMutableList()
+                // times may have moved by a few seconds since; a forecast for a few minutes earlier is fine
+                remaining.forEachIndexed { k, (i, _) ->
+                    if (i < updated.size) updated[i] = updated[i].copy(weather = ws[k] ?: updated[i].weather)
+                }
+                options[option] = cur.copy(checkpoints = updated)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                weatherAtMs = 0 // try again on the next fix
+            }
+        }
     }
 
     // ---------- details ----------

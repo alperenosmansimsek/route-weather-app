@@ -1,5 +1,14 @@
 package com.routeweather.app.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -85,8 +94,10 @@ fun DetailsScreen(vm: MainViewModel, index: Int) {
                     vm.options, highlight = index, showCheckpoints = true,
                     modifier = Modifier.fillMaxWidth().height(280.dp),
                     nameOf = { i -> vm.placeName(index, i) },
+                    livePos = vm.live?.takeIf { it.option == index }?.pos,
                 )
             }
+            if (!plane && trip.weatherReady) item { LiveSection(vm, index, s) }
             if (!trip.weatherReady) item {
                 Text(
                     s.positionsReady,
@@ -104,7 +115,11 @@ fun DetailsScreen(vm: MainViewModel, index: Int) {
                     contentPadding = PaddingValues(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    itemsIndexed(trip.checkpoints) { _, cp -> StripItem(cp, trip.weatherReady, s) }
+                    // while live, only the part of the trip still ahead
+                    val ahead = vm.live?.takeIf { it.option == index && it.pos != null }?.let { l ->
+                        trip.checkpoints.filter { it.offsetSec > l.progressSec }
+                    } ?: trip.checkpoints
+                    itemsIndexed(ahead) { _, cp -> StripItem(cp, trip.weatherReady, s) }
                 }
                 t.note?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -122,7 +137,12 @@ fun DetailsScreen(vm: MainViewModel, index: Int) {
                         modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 2.dp),
                     )
                 }
-                CheckpointRow(
+                val passed = vm.live?.let { it.option == index && it.pos != null && cp.offsetSec <= it.progressSec } == true
+                if (passed) Box(Modifier.alpha(0.4f)) { CheckpointRow(
+                    cp, isFirst = i == 0, isLast = i == trip.checkpoints.lastIndex,
+                    placeName = vm.placeName(index, i), placeDone = vm.placeLookupDone(index, i),
+                    weatherReady = trip.weatherReady, s = s,
+                ) } else CheckpointRow(
                     cp, isFirst = i == 0, isLast = i == trip.checkpoints.lastIndex,
                     placeName = vm.placeName(index, i), placeDone = vm.placeLookupDone(index, i),
                     weatherReady = trip.weatherReady, s = s,
@@ -325,4 +345,56 @@ private fun RiskBars(scan: DepartureScan) {
             }
         }
     }
+}
+
+@Composable
+private fun LiveSection(vm: MainViewModel, index: Int, s: S) {
+    val context = LocalContext.current
+    val live = vm.live?.takeIf { it.option == index }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        if (res.values.any { it }) vm.startLive(index) else vm.livePermissionDenied()
+    }
+    // keep the screen on while following the trip
+    val view = LocalView.current
+    DisposableEffect(live != null) {
+        view.keepScreenOn = live != null
+        onDispose { view.keepScreenOn = false }
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+        if (live == null) {
+            Text(s.liveHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            vm.liveError?.let { Text(it(s), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            Spacer(Modifier.height(6.dp))
+            Button(onClick = {
+                val granted = listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION).any {
+                    ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+                }
+                if (granted) vm.startLive(index)
+                else launcher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+            }) { Text(s.liveStart) }
+        } else {
+            if (live.pos == null) {
+                Text(s.liveWaiting, style = MaterialTheme.typography.bodyMedium)
+            } else {
+                val total = vm.options.getOrNull(index)?.route?.durationSec ?: 0.0
+                Text(
+                    s.liveStatus(Fmt.duration(live.progressSec), Fmt.duration((total - live.progressSec).coerceAtLeast(0.0)), Fmt.dayTime(live.etaEpoch)),
+                    style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
+                )
+                val min = kotlin.math.abs(live.delaySec) / 60
+                Text(
+                    when { min < 5 -> s.onTime; live.delaySec > 0 -> s.late(min); else -> s.early(min) },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (live.delaySec > 600) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (live.offRouteM > 1_000) Text(
+                    s.offRoute(String.format(s.lang.locale, "%.1f", live.offRouteM / 1000)),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(onClick = { vm.stopLive() }) { Text(s.liveStop) }
+        }
+    }
+    HorizontalDivider()
 }

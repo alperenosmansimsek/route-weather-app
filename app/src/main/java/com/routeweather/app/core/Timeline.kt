@@ -36,6 +36,29 @@ class TimedPath(val path: List<LatLon>, val cumTimeSec: DoubleArray) {
         return out
     }
 
+    /**
+     * Where along the route [p] is: the travel time at the nearest point of the path and the
+     * distance to it. Searching starts at segment [fromIndex] so a route that passes the same
+     * place twice is followed forwards.
+     */
+    fun locate(p: LatLon, fromIndex: Int = 0): Located {
+        val kx = Math.cos(Math.toRadians(p.lat)) * 111_320.0
+        val ky = 110_540.0
+        var best = Located(0.0, Double.MAX_VALUE, 0)
+        for (i in fromIndex.coerceIn(0, path.size - 2) until path.size - 1) {
+            val a = path[i]; val b = path[i + 1]
+            val ax = (a.lon - p.lon) * kx; val ay = (a.lat - p.lat) * ky
+            val bx = (b.lon - p.lon) * kx; val by = (b.lat - p.lat) * ky
+            val dx = bx - ax; val dy = by - ay
+            val len2 = dx * dx + dy * dy
+            val u = if (len2 > 0) (-(ax * dx + ay * dy) / len2).coerceIn(0.0, 1.0) else 0.0
+            val x = ax + u * dx; val y = ay + u * dy
+            val d = Math.sqrt(x * x + y * y)
+            if (d < best.distanceM) best = Located(cumTimeSec[i] + u * (cumTimeSec[i + 1] - cumTimeSec[i]), d, i)
+        }
+        return best
+    }
+
     companion object {
         /**
          * Builds the time profile of a road route.
@@ -83,6 +106,9 @@ class TimedPath(val path: List<LatLon>, val cumTimeSec: DoubleArray) {
         }
     }
 }
+
+/** Result of [TimedPath.locate]. [index] is the path segment the point is on. */
+data class Located(val timeSec: Double, val distanceM: Double, val index: Int)
 
 data class Sample(val offsetSec: Long, val pos: LatLon)
 

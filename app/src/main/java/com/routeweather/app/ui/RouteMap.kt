@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import com.routeweather.app.TripOption
 import com.routeweather.app.core.Geo
+import com.routeweather.app.core.LatLon
 import com.routeweather.app.data.Weather
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.BoundingBox
@@ -33,6 +34,7 @@ fun routeColor(i: Int) = ROUTE_COLORS[i % ROUTE_COLORS.size]
 private class MapState {
     var dataKey: String? = null
     val markers = ArrayList<Marker>()
+    var liveMarker: Marker? = null
 }
 
 /**
@@ -48,6 +50,7 @@ fun RouteMap(
     showCheckpoints: Boolean,
     modifier: Modifier = Modifier,
     nameOf: (Int) -> String? = { null },
+    livePos: LatLon? = null,
 ) {
     val context = LocalContext.current
     val s = Fmt.s
@@ -81,6 +84,22 @@ fun RouteMap(
             state.dataKey = dataKey
             rebuild(mv, state, trips, highlight, showCheckpoints)
         }
+        // live GPS position (blue dot), moved without rebuilding the map
+        if (livePos != null) {
+            val m = state.liveMarker ?: Marker(mv).apply {
+                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                icon = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    val px = (20 * mv.resources.displayMetrics.density).toInt()
+                    setSize(px, px); setColor(Color.parseColor("#1E88E5"))
+                    setStroke((3 * mv.resources.displayMetrics.density).toInt(), Color.WHITE)
+                }
+                state.liveMarker = this
+            }
+            if (!mv.overlays.contains(m)) mv.overlays += m
+            m.position = GeoPoint(livePos.lat, livePos.lon)
+            mv.invalidate()
+        } else state.liveMarker?.let { mv.overlays.remove(it); state.liveMarker = null; mv.invalidate() }
         // cheap: refresh marker texts (names and weather arrive after the map is drawn)
         val trip = highlight?.let { trips.getOrNull(it) }
         if (trip != null) {
@@ -104,6 +123,7 @@ fun RouteMap(
 private fun rebuild(mv: MapView, state: MapState, trips: List<TripOption>, highlight: Int?, showCheckpoints: Boolean) {
     mv.overlays.clear()
     state.markers.clear()
+    state.liveMarker = null
     val order = trips.indices.sortedBy { if (it == highlight) 1 else 0 } // highlighted on top
     for (i in order) {
         val emphasised = highlight == null || highlight == i

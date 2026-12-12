@@ -99,6 +99,19 @@ sealed class S {
     abstract val bestFailed: String
     abstract val bestNoData: String
 
+    // live trip
+    abstract val liveStart: String
+    abstract val liveStop: String
+    abstract val liveHint: String
+    abstract val liveWaiting: String
+    abstract fun liveStatus(driven: String, left: String, eta: String): String
+    abstract fun late(min: Long): String
+    abstract fun early(min: Long): String
+    abstract val onTime: String
+    abstract fun offRoute(km: String): String
+    abstract val liveDenied: String
+    abstract val liveNoGps: String
+
     // weather condition names, by WMO code group
     abstract fun condition(code: Int): String
 
@@ -188,6 +201,17 @@ object En : S() {
     override val bestNote = "Assumes the same travel time at every hour (no traffic). Bars: lower is better."
     override val bestFailed = "Couldn't compare departure times. Check your internet and try again."
     override val bestNoData = "No forecasts available for these hours yet."
+    override val liveStart = "▶  Start live trip"
+    override val liveStop = "■  Stop live trip"
+    override val liveHint = "Uses your GPS to re-time the rest of the trip and refresh the weather when you are early or late. Keep the app open."
+    override val liveWaiting = "🛰️ Waiting for your GPS position…"
+    override fun liveStatus(driven: String, left: String, eta: String) = "🟢 Live · $driven driven · $left left · arrive $eta"
+    override fun late(min: Long) = "$min min later than planned"
+    override fun early(min: Long) = "$min min earlier than planned"
+    override val onTime = "on time"
+    override fun offRoute(km: String) = "⚠️ You are $km km away from this route, so the times below may be wrong. Search again from here."
+    override val liveDenied = "Location permission is needed for the live trip."
+    override val liveNoGps = "Location is turned off on this phone."
     override fun condition(code: Int) = when (code) {
         0 -> "Clear"; 1 -> "Mostly clear"; 2 -> "Partly cloudy"; 3 -> "Cloudy"
         45, 48 -> "Fog"
@@ -279,6 +303,17 @@ object Tr : S() {
     override val bestNote = "Her saatte aynı yolculuk süresi varsayılır (trafik hariç). Çubuk ne kadar kısaysa o kadar iyi."
     override val bestFailed = "Çıkış saatleri karşılaştırılamadı. İnternetini kontrol edip tekrar dene."
     override val bestNoData = "Bu saatler için henüz tahmin yok."
+    override val liveStart = "▶  Canlı yolculuğu başlat"
+    override val liveStop = "■  Canlı yolculuğu durdur"
+    override val liveHint = "GPS ile yolun geri kalanının saatlerini yeniden hesaplar; erken ya da geç kalırsan hava durumunu yeniler. Uygulamayı açık tut."
+    override val liveWaiting = "🛰️ GPS konumun bekleniyor…"
+    override fun liveStatus(driven: String, left: String, eta: String) = "🟢 Canlı · $driven gidildi · $left kaldı · varış $eta"
+    override fun late(min: Long) = "plandan $min dk geç"
+    override fun early(min: Long) = "plandan $min dk erken"
+    override val onTime = "zamanında"
+    override fun offRoute(km: String) = "⚠️ Bu rotadan $km km uzaktasın, aşağıdaki saatler yanlış olabilir. Buradan yeniden ara."
+    override val liveDenied = "Canlı yolculuk için konum izni gerekiyor."
+    override val liveNoGps = "Bu telefonda konum kapalı."
     override fun condition(code: Int) = when (code) {
         0 -> "Açık"; 1 -> "Çoğunlukla açık"; 2 -> "Parçalı bulutlu"; 3 -> "Bulutlu"
         45, 48 -> "Sis"
