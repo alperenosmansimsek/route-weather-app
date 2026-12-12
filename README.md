@@ -1,5 +1,7 @@
 # Route Weather
 
+[![Android CI](https://github.com/alperenosmansimsek/route-weather-app/actions/workflows/android.yml/badge.svg)](https://github.com/alperenosmansimsek/route-weather-app/actions/workflows/android.yml)
+
 **Know the weather where you'll be, when you'll be there.**
 
 ## The problem: a forecast that only covers both ends of the trip
@@ -57,14 +59,18 @@ Route Weather is a free Android app for road trips and flights, in English and T
 
 ## How it works
 
-1. **Routes.** Real driving routes with up to three alternatives come from OSRM (OpenStreetMap). Flights are estimated between the nearest suitable airports along a *great-circle* path, the curved line real aircraft fly on a round Earth.
-2. **Timeline.** The travel time of every road segment is used to place you on the map every 30 minutes, so slow mountain roads and fast motorways are both reflected correctly.
+1. **Routes.** Real driving routes with up to three alternatives come from OSRM (OpenStreetMap). You can add up to three stops on the way and plan rest breaks. Flights are estimated between the nearest suitable airports along a *great-circle* path, the curved line real aircraft fly on a round Earth.
+2. **Timeline.** The travel time of every road segment is used to place you on the map every 30 minutes, so slow mountain roads and fast motorways are both reflected correctly. Stops and breaks are inserted into the timeline, so everything after them moves later.
 3. **Forecasts.** For each position and time:
    - **Temperature** comes from **Google WeatherNext 3**, the AI model behind Google's own weather, via Open-Meteo. If it is unavailable, the app falls back to the average of five global models (ECMWF, DWD ICON, NOAA GFS, Environment Canada GEM, UK Met Office). The **condition** (cloudy, rain, snow…) is the middle value of those five models.
    - **Chance of precipitation** is the average of two estimates:
      - the share of 82 ensemble forecasts (ECMWF 51 + NOAA GEFS 31) that bring at least 0.5 mm in that hour,
      - the WeatherNext 3 probability of at least 0.7 mm, read from its percentiles.
    - **Rain or snow:** an ensemble forecast counts as snow when at least half of its precipitation falls as snow. When most wet forecasts are snowy, the app shows ❄️ with the snow chance and the expected snowfall in cm.
+4. **Road hazards.** Each checkpoint is checked for ice risk (rain around or below 1 °C), snow on the road, heavy rain, thunderstorms, strong gusts (≥ 60 km/h) and fog (only when the models agree). Hazardous sections are drawn in red on the map.
+5. **Best time to leave.** The app tries every hour from 6 hours before to 24 hours after your departure. It downloads the forecasts once and scores each option by its hazards and chance of precipitation, then suggests the safest time.
+6. **Live trip.** During a car trip the app follows your GPS position along the route. It shows how much is left and your new arrival time, and moves the remaining checkpoints to their new times. If you are 10+ minutes early or late, it refreshes their weather.
+7. **Experience.** The screen fills in step by step (routes → positions → weather), so the route is visible within a second.
 
 ### Checked against Google
 
@@ -78,19 +84,49 @@ These settings were chosen by measuring them against the hourly forecasts Google
 | Dry hours shown within ±10 points of Google | 85 % | **94 %** |
 
 The largest remaining differences are in hours where Google expects rain (≥ 30 %): there the app is on average about 8 points lower. Google combines its model with live observations and its own post-processing, which free data cannot fully reproduce.
-4. **Experience.**
-   - The screen fills in step by step (routes → positions → weather), so the route is visible within a second.
-   - A map shows the route and every checkpoint.
 
 ## Features
 
 - **Car or plane:** driving routes with alternatives, or estimated flights between the nearest airports.
 - **Any place in the world:** search cities, towns or districts, for example "Munich", "Vienna" or "Lyon".
 - **Departure date and time:** from now up to 14 days ahead.
+- **Stops and breaks:** up to 3 via points with a stay time, plus rest breaks (15 min every 2 h or 30 min every 3 h).
 - **A checkpoint every 30 minutes:** estimated position, nearest town, condition, temperature and chance of rain or snow.
+- **Hazard warnings:** ice, snow, heavy rain, storms, strong wind and fog, on the cards, in the timeline and in red on the map.
+- **Best time to leave:** compares 30 departure times and suggests the safest one.
+- **Live trip:** GPS-based arrival time, delay and re-timed weather while you drive.
 - **Google-style hourly strip** and a detailed timeline grouped by day.
-- **Map:** routes and checkpoints on OpenStreetMap.
 - **English and Turkish:** ENG / TR switch in the top-right corner. The choice is remembered.
+
+## Architecture
+
+The app has **no backend**. Each phone talks directly to free public services, so no server costs grow with the number of users and there is nothing to keep running.
+
+```mermaid
+flowchart LR
+    UI["Compose UI<br/>Search · Details · Map"] <--> VM["MainViewModel<br/>search flow, live trip,<br/>best departure"]
+    VM --> R["Routes<br/>OSRM / flights"]
+    VM --> T["Timeline<br/>30-min checkpoints,<br/>stops and breaks"]
+    VM --> W["Weather<br/>5 models + ensembles<br/>+ WeatherNext 3"]
+    VM --> P["Places<br/>Photon"]
+    VM --> G["GPS<br/>LocationManager"]
+    W --> H["Hazards<br/>ice, snow, wind, fog…"]
+    R -.-> OSRM[(OSRM)]
+    W -.-> OM[(Open-Meteo)]
+    P -.-> PH[(Photon)]
+```
+
+The search runs in three visible steps: **routes → positions → weather**. Positions are computed first, then the weather is requested for each position at its own time.
+
+### Design decisions
+
+- **Batching.** Up to 40 places go into one forecast request (20 for ensembles), so a 16-hour trip with 33 checkpoints needs about 4 weather requests, not 33.
+- **Download once, evaluate many times.** Hourly data per place is kept in memory and evaluated at any time. Comparing 30 departure times therefore costs about as much as one normal search.
+- **Graceful fallback.** Each extra data source is optional. If the ensembles or WeatherNext 3 fail, the five-model average is still shown, and every service has a mirror or fallback where one exists.
+- **Caching.** Town names for checkpoints are cached and loaded 3 at a time in the background, so the timeline appears before the names arrive.
+- **Smooth map.** Route lines are simplified (Douglas–Peucker, 25 m) only for drawing, and map overlays are rebuilt only when the routes or hazards change.
+- **Measured, not guessed.** Thresholds for the chance of precipitation were chosen by comparison with Google's numbers (see above), and the hazard rules are covered by unit tests.
+- **Fair use.** Open-Meteo's free tier is for non-commercial use, which fits a free app without ads. Commercial use would need their paid plan.
 
 ## Free services used
 
@@ -104,11 +140,12 @@ No API keys, accounts or paid cloud services are needed.
 | Forecasts, ensembles and Google WeatherNext 3 | [Open-Meteo](https://open-meteo.com) |
 | Map tiles | OpenStreetMap via [osmdroid](https://github.com/osmdroid/osmdroid) |
 | Airports | [OurAirports](https://ourairports.com) (bundled, offline) |
+| Live position | The phone's own GPS (no Google Play services) |
 
 ## Accuracy
 
 All values are estimates.
-- Travel times assume no breaks or live traffic.
+- Travel times do not include live traffic. Breaks are only included if you choose them; the live trip mode corrects the times while you drive.
 - Flight paths are not real schedules.
 - For flights, weather is shown for the ground below the plane, not at cruising altitude.
 - Forecasts become less certain the further ahead they are.
@@ -129,15 +166,18 @@ Requirements: Android Studio (or JDK 17+) and the Android SDK 35.
 
 The APK is written to `app/build/outputs/apk/release/`. To sign release builds, put a `keystore.properties` file (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`) and your keystore in the project root. Both are git-ignored. Without them the release APK is built unsigned.
 
+**Continuous integration:** every push and pull request runs the unit tests and builds a debug APK on GitHub Actions (see the badge at the top). The APK can be downloaded from the run's artifacts.
+
 ## Tech stack
 
-Kotlin · Jetpack Compose (Material 3) · Coroutines · osmdroid · JUnit
+Kotlin · Jetpack Compose (Material 3) · Coroutines · osmdroid · JUnit · GitHub Actions
 
 ```
 app/src/main/java/com/routeweather/app/
-├── core/      geometry (distances, great circle, polyline, simplification) and the 30-min timeline
-├── data/      routes, flights, places and weather clients
+├── core/      geometry (distances, great circle, polyline, simplification), the 30-min
+│              timeline, locating a GPS position on the route, stops and breaks
+├── data/      routes, flights, places, weather clients and hazard rules
 ├── i18n/      English and Turkish texts
 ├── ui/        search and details screens, map, formatting
-└── MainViewModel.kt   search flow: routes → positions → weather
+└── MainViewModel.kt   search flow, best departure time, live trip
 ```
