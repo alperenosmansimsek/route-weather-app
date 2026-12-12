@@ -54,6 +54,7 @@ import com.routeweather.app.Checkpoint
 import com.routeweather.app.DepartureChoice
 import com.routeweather.app.DepartureScan
 import com.routeweather.app.data.Hazard
+import com.routeweather.app.core.pauseStarts
 import kotlin.math.roundToInt
 import com.routeweather.app.MainViewModel
 import com.routeweather.app.data.Vehicle
@@ -128,8 +129,27 @@ fun DetailsScreen(vm: MainViewModel, index: Int) {
                 HorizontalDivider(Modifier.padding(top = 8.dp))
             }
             if (trip.weatherReady) item { BestDepartureSection(vm, index, s) }
+            val starts = pauseStarts(trip.route.pauses)
+            val sortedPauses = trip.route.pauses.sortedBy { it.atTravelSec }
             itemsIndexed(trip.checkpoints) { i, cp ->
                 val prev = trip.checkpoints.getOrNull(i - 1)
+                // breaks and stops that begin between the previous checkpoint and this one
+                sortedPauses.forEachIndexed { k, p ->
+                    val st = starts[k]
+                    if (prev != null && st > prev.offsetSec && st <= cp.offsetSec) {
+                        val min = (p.durationSec / 60).roundToInt()
+                        Text(
+                            if (p.stopIndex == null) s.breakRow(min)
+                            else s.stopRow(vm.stopNames.getOrElse(p.stopIndex) { "" }, min),
+                            style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.08f))
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
+                    }
+                }
                 if (prev == null || !Fmt.sameDay(prev.epochSec, cp.epochSec)) {
                     Text(
                         Fmt.day(cp.epochSec), style = MaterialTheme.typography.labelLarge,

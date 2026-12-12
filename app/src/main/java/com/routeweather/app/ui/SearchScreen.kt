@@ -33,6 +33,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -66,6 +67,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.routeweather.app.BreakPlan
 import com.routeweather.app.FieldState
 import com.routeweather.app.MainViewModel
 import com.routeweather.app.TripOption
@@ -147,6 +149,10 @@ fun SearchScreen(vm: MainViewModel) {
         SectionLabel(s.to)
         PlaceField(vm, vm.to, s.placeHint)
         Spacer(Modifier.height(12.dp))
+        if (vm.vehicle == Vehicle.CAR) {
+            StopsAndBreaks(vm, s)
+            Spacer(Modifier.height(12.dp))
+        }
 
         SectionLabel(if (vm.vehicle == Vehicle.PLANE) s.takeoffDateTime else s.departureDateTime)
         DateTimeField(vm)
@@ -376,6 +382,7 @@ private fun InLang(lang: Lang, content: @Composable () -> Unit) {
 private fun OptionCard(index: Int, trip: TripOption, s: S, onDetails: () -> Unit) {
     val r = trip.route
     val t = r.text(s.lang)
+    val pauseNote = if (r.pauses.isEmpty()) "" else " · " + s.inclPauses(Fmt.duration(r.pauseSec))
     Card(
         onClick = onDetails,
         modifier = Modifier.fillMaxWidth(),
@@ -397,7 +404,7 @@ private fun OptionCard(index: Int, trip: TripOption, s: S, onDetails: () -> Unit
                 Text(t.subtitle, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 val arrive = trip.checkpoints.last().epochSec
                 Text(
-                    s.distanceArrive(Fmt.km(r.distanceM), Fmt.dayTime(arrive)),
+                    s.distanceArrive(Fmt.km(r.distanceM), Fmt.dayTime(arrive)) + pauseNote,
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(4.dp))
@@ -421,6 +428,43 @@ private fun OptionCard(index: Int, trip: TripOption, s: S, onDetails: () -> Unit
                 )
             }
             Text(s.details, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+/** Via points (up to 3, each with a stay time) and rest breaks, for car trips. */
+@Composable
+private fun StopsAndBreaks(vm: MainViewModel, s: S) {
+    vm.stops.forEachIndexed { i, stop ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SectionLabel(s.stopLabel(i + 1))
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = { vm.removeStop(i) }) { Text("✕ " + s.removeStop) }
+        }
+        PlaceField(vm, stop.field, s.placeHint)
+        Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(0, 15, 30, 60).forEach { m ->
+                FilterChip(
+                    selected = stop.minutes == m,
+                    onClick = { stop.minutes = m },
+                    label = { Text(if (m == 0) s.passThrough else s.minutes(m)) },
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+    }
+    if (vm.stops.size < 3) {
+        TextButton(onClick = { vm.addStop() }) { Text(s.addStop) }
+    }
+    SectionLabel(s.breaks)
+    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+        val items = listOf(BreakPlan.NONE to s.breakNone, BreakPlan.SHORT to s.breakShort, BreakPlan.LONG to s.breakLong)
+        items.forEachIndexed { i, (p, label) ->
+            SegmentedButton(
+                selected = vm.breakPlan == p,
+                onClick = { vm.breakPlan = p },
+                shape = SegmentedButtonDefaults.itemShape(i, items.size),
+            ) { Text(label, maxLines = 1, style = MaterialTheme.typography.labelMedium) }
         }
     }
 }

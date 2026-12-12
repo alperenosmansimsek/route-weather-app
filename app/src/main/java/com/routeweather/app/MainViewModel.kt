@@ -14,7 +14,9 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.routeweather.app.core.LatLon
+import com.routeweather.app.core.planPauses
 import com.routeweather.app.core.sampleEvery
+import com.routeweather.app.core.withPauses
 import com.routeweather.app.data.CarRoutes
 import com.routeweather.app.data.Flights
 import com.routeweather.app.data.Hazard
@@ -107,6 +109,17 @@ enum class Stage {
 /** A message rendered in whatever language is selected when it is shown. */
 typealias Msg = (S) -> String
 
+/** Rest breaks while driving. */
+enum class BreakPlan(val everySec: Double?, val breakSec: Double) {
+    NONE(null, 0.0), SHORT(2 * 3600.0, 15 * 60.0), LONG(3 * 3600.0, 30 * 60.0),
+}
+
+/** A via point on a car trip and how long you stay there. */
+class StopField {
+    val field = FieldState()
+    var minutes by mutableStateOf(15)
+}
+
 class FieldState {
     var text by mutableStateOf("")
     var selected by mutableStateOf<Place?>(null)
@@ -146,6 +159,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var departureEpochSec by mutableStateOf(0L)
     private var fromName = ""
     private var toName = ""
+
+    val stops = mutableStateListOf<StopField>()
+    var breakPlan by mutableStateOf(BreakPlan.NONE)
+    /** Names of the via points used in the last search (for the timeline rows). */
+    var stopNames by mutableStateOf<List<String>>(emptyList())
+        private set
+
+    fun addStop() { if (stops.size < 3) stops += StopField() }
+    fun removeStop(i: Int) { stops.getOrNull(i)?.field?.job?.cancel(); if (i in stops.indices) stops.removeAt(i) }
 
     /** Nearest town per checkpoint, key = "option:checkpoint". Kept apart so a new name only redraws its row. */
     val placeNames = mutableStateMapOf<String, String>()
@@ -240,6 +262,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         val depEpoch = dep.atZone(ZoneId.systemDefault()).toEpochSecond()
         val mode = vehicle
+        // via points (car only): ignore empty rows, but every typed one must be picked from the list
+        val via = if (mode == Vehicle.CAR) stops.filter { it.field.text.isNotBlank() || it.field.selected != null } else emptyList()
+        if (via.any { it.field.selected == null }) { error = { it.pickStops }; return }
+        val viaPlaces = via.map { it.field.selected!! }
+        val viaMinutes = via.map { it.minutes }
+        val plan = if (mode == Vehicle.CAR) breakPlan else BreakPlan.NONE
 
         searchJob?.cancel()
         namesParent.cancelChildren()
@@ -255,8 +283,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // 1) routes
                 stage = Stage.ROUTES
                 val routes = withContext(Dispatchers.IO) {
-                    val r = if (mode == Vehicle.CAR) CarRoutes.find(a.pos, b.pos)
-                    else Flights.find(getApplication(), a.pos, b.pos)
+                    val r = if (mode == Vehicle.CAR) {
+                        CarRoutes.find(listOf(a.pos) + viaPlaces.map { it.pos } + b.pos).map { r ->
+                            val pauses = planPauses(
+                                r.timed.totalSec, r.legEndsSec, viaMinutes.map { it * 60.0 }, plan.everySec, plan.breakSec,
+                            )
+                            r.copy(timed = r.timed.withPauses(pauses), pauses = pauses)
+                        }
+                    } else Flights.find(getApplication(), a.pos, b.pos)
                     r.forEach { it.displayPath } // simplify map lines off the UI thread
                     r
                 }
@@ -271,6 +305,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 searchedVehicle = mode
                 fromName = a.name; toName = b.name
+                stopNames = viaPlaces.map { it.name }
                 departureEpochSec = depEpoch
                 options.addAll(trips)
                 trips.indices.forEach { loadNames(it) }

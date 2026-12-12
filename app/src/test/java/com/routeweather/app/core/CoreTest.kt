@@ -119,3 +119,30 @@ class LocateTest {
         org.junit.Assert.assertEquals(600.0, l.timeSec, 1.0)
     }
 }
+
+class PausesTest {
+    @Test fun breaks_every_two_hours_but_not_just_before_arrival() {
+        val p = planPauses(5.0 * 3600, emptyList(), emptyList(), 7200.0, 900.0)
+        org.junit.Assert.assertEquals(listOf(7200.0, 14400.0), p.map { it.atTravelSec })
+        // 4 h 10 min: the 4 h break would be 10 min before arrival → skipped
+        org.junit.Assert.assertEquals(1, planPauses(4.0 * 3600 + 600, emptyList(), emptyList(), 7200.0, 900.0).size)
+    }
+
+    @Test fun a_stop_resets_the_break_count() {
+        val p = planPauses(6.0 * 3600, listOf(1.5 * 3600), listOf(1800.0), 7200.0, 900.0)
+        org.junit.Assert.assertEquals(listOf(1.5 * 3600, 3.5 * 3600, 5.5 * 3600), p.map { it.atTravelSec })
+        org.junit.Assert.assertEquals(0, p[0].stopIndex)
+        org.junit.Assert.assertNull(p[1].stopIndex)
+    }
+
+    @Test fun pauses_shift_the_timeline_and_hold_the_position() {
+        val route = TimedPath(listOf(LatLon(40.0, 30.0), LatLon(40.0, 31.0)), doubleArrayOf(0.0, 3600.0))
+        val r = route.withPauses(listOf(Pause(1800.0, 900.0)))
+        org.junit.Assert.assertEquals(4500.0, r.totalSec, 1e-9)
+        val mid = route.positionAt(1800.0)
+        org.junit.Assert.assertEquals(mid.lon, r.positionAt(1800.0).lon, 1e-9)
+        org.junit.Assert.assertEquals(mid.lon, r.positionAt(2400.0).lon, 1e-9) // still at the stop
+        org.junit.Assert.assertEquals(31.0, r.positionAt(4500.0).lon, 1e-9)
+        org.junit.Assert.assertEquals(listOf(1800.0, 3600.0), pauseStarts(listOf(Pause(1800.0, 900.0), Pause(2700.0, 600.0))))
+    }
+}

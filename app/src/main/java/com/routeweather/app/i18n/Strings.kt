@@ -112,6 +112,21 @@ sealed class S {
     abstract val liveDenied: String
     abstract val liveNoGps: String
 
+    // breaks and stops
+    abstract val breaks: String
+    abstract val breakNone: String
+    abstract val breakShort: String
+    abstract val breakLong: String
+    abstract val addStop: String
+    abstract fun stopLabel(n: Int): String
+    abstract val passThrough: String
+    abstract fun minutes(n: Int): String
+    abstract fun breakRow(min: Int): String
+    abstract fun stopRow(name: String, min: Int): String
+    abstract fun inclPauses(t: String): String
+    abstract val pickStops: String
+    abstract val removeStop: String
+
     // weather condition names, by WMO code group
     abstract fun condition(code: Int): String
 
@@ -212,6 +227,19 @@ object En : S() {
     override fun offRoute(km: String) = "⚠️ You are $km km away from this route, so the times below may be wrong. Search again from here."
     override val liveDenied = "Location permission is needed for the live trip."
     override val liveNoGps = "Location is turned off on this phone."
+    override val breaks = "Breaks"
+    override val breakNone = "None"
+    override val breakShort = "15 min / 2 h"
+    override val breakLong = "30 min / 3 h"
+    override val addStop = "+  Add a stop"
+    override fun stopLabel(n: Int) = "Stop $n"
+    override val passThrough = "Pass"
+    override fun minutes(n: Int) = if (n >= 60) "${n / 60} h" else "$n min"
+    override fun breakRow(min: Int) = "☕ Break · $min min"
+    override fun stopRow(name: String, min: Int) = "📍 $name · ${minutes(min)} stop"
+    override fun inclPauses(t: String) = "incl. $t of breaks/stops"
+    override val pickStops = "Pick each stop from the suggestion list (or remove it)."
+    override val removeStop = "Remove stop"
     override fun condition(code: Int) = when (code) {
         0 -> "Clear"; 1 -> "Mostly clear"; 2 -> "Partly cloudy"; 3 -> "Cloudy"
         45, 48 -> "Fog"
@@ -314,6 +342,19 @@ object Tr : S() {
     override fun offRoute(km: String) = "⚠️ Bu rotadan $km km uzaktasın, aşağıdaki saatler yanlış olabilir. Buradan yeniden ara."
     override val liveDenied = "Canlı yolculuk için konum izni gerekiyor."
     override val liveNoGps = "Bu telefonda konum kapalı."
+    override val breaks = "Molalar"
+    override val breakNone = "Yok"
+    override val breakShort = "2 sa'te 15 dk"
+    override val breakLong = "3 sa'te 30 dk"
+    override val addStop = "+  Durak ekle"
+    override fun stopLabel(n: Int) = "$n. durak"
+    override val passThrough = "Geçiş"
+    override fun minutes(n: Int) = if (n >= 60) "${n / 60} sa" else "$n dk"
+    override fun breakRow(min: Int) = "☕ Mola · $min dk"
+    override fun stopRow(name: String, min: Int) = "📍 $name · ${minutes(min)} durak"
+    override fun inclPauses(t: String) = "$t mola/durak dahil"
+    override val pickStops = "Her durağı öneri listesinden seç (ya da kaldır)."
+    override val removeStop = "Durağı kaldır"
     override fun condition(code: Int) = when (code) {
         0 -> "Açık"; 1 -> "Çoğunlukla açık"; 2 -> "Parçalı bulutlu"; 3 -> "Bulutlu"
         45, 48 -> "Sis"

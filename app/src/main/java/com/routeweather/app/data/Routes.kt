@@ -2,6 +2,7 @@ package com.routeweather.app.data
 
 import com.routeweather.app.core.Geo
 import com.routeweather.app.core.LatLon
+import com.routeweather.app.core.Pause
 import com.routeweather.app.core.TimedPath
 import com.routeweather.app.i18n.Lang
 import org.json.JSONObject
@@ -23,7 +24,11 @@ data class RouteOption(
     val tr: RouteText,
     val distanceM: Double,
     val timed: TimedPath,
+    /** Driving time at which each via point is reached (one per via point). */
+    val legEndsSec: List<Double> = emptyList(),
+    val pauses: List<Pause> = emptyList(),
 ) {
+    val pauseSec: Double get() = pauses.sumOf { it.durationSec }
     val durationSec: Double get() = timed.totalSec
     val title: String get() = en.title
     val subtitle: String get() = en.subtitle
@@ -56,9 +61,11 @@ object CarRoutes {
         "https://router.project-osrm.org/route/v1/driving/",
     )
 
-    fun find(from: LatLon, to: LatLon): List<RouteOption> {
-        val coords = String.format(Locale.US, "%.6f,%.6f;%.6f,%.6f", from.lon, from.lat, to.lon, to.lat)
-        val query = "?alternatives=3&overview=full&geometries=polyline6&annotations=duration&steps=true"
+    /** [points] = start, optional via points, destination. Alternatives only exist without via points. */
+    fun find(points: List<LatLon>): List<RouteOption> {
+        val coords = points.joinToString(";") { String.format(Locale.US, "%.6f,%.6f", it.lon, it.lat) }
+        val alt = if (points.size == 2) "3" else "false"
+        val query = "?alternatives=$alt&overview=full&geometries=polyline6&annotations=duration&steps=true"
         val body = try {
             Http.getFirst(servers.map { it + coords + query }, 90_000)
         } catch (e: HttpException) {
@@ -82,12 +89,16 @@ object CarRoutes {
             val legs = r.getJSONArray("legs")
             val durations = ArrayList<Double>()
             val summaries = ArrayList<String>()
+            val legEnds = ArrayList<Double>()
+            var legAcc = 0.0
             for (l in 0 until legs.length()) {
                 val leg = legs.getJSONObject(l)
                 leg.optJSONObject("annotation")?.optJSONArray("duration")?.let { a ->
                     for (k in 0 until a.length()) durations += a.getDouble(k)
                 }
                 leg.optString("summary").takeIf { it.isNotBlank() }?.let { summaries += it }
+                legAcc += leg.optDouble("duration", 0.0)
+                if (l < legs.length() - 1) legEnds += legAcc
             }
             val total = r.getDouble("duration")
             val timed = TimedPath.fromSegments(path, durations.toDoubleArray(), total)
@@ -98,6 +109,7 @@ object CarRoutes {
                 tr = RouteText("Seçenek $n", if (via.isEmpty()) "En hızlı yollar" else "$via üzerinden"),
                 distanceM = r.getDouble("distance"),
                 timed = timed,
+                legEndsSec = legEnds,
             )
         }
         if (out.isEmpty()) throw NoRouteException(NoRouteException.Reason.NO_CAR_ROUTE)

@@ -130,3 +130,64 @@ fun sampleEvery(route: TimedPath, stepSec: Long = 1800): List<Sample> {
     else out += arrival
     return out
 }
+
+/** A stop on the road: [atTravelSec] of driving before it, [durationSec] long. [stopIndex] null = rest break. */
+data class Pause(val atTravelSec: Double, val durationSec: Double, val stopIndex: Int? = null)
+
+/**
+ * Plans the pauses of a drive of [totalTravelSec]:
+ * - a stop of [stopDurSec] at each via point (reached after [stopAtTravelSec] of driving);
+ * - with [breakEverySec], a rest of [breakSec] after that much driving without a pause.
+ *   No break within 10 min before a stop or 15 min before arrival; a stop resets the count.
+ */
+fun planPauses(
+    totalTravelSec: Double,
+    stopAtTravelSec: List<Double>,
+    stopDurSec: List<Double>,
+    breakEverySec: Double?,
+    breakSec: Double,
+): List<Pause> {
+    val out = ArrayList<Pause>()
+    var lastRest = 0.0
+    fun breaksUntil(limit: Double) {
+        if (breakEverySec == null || breakSec <= 0) return
+        while (lastRest + breakEverySec < limit) {
+            lastRest += breakEverySec
+            out += Pause(lastRest, breakSec)
+        }
+    }
+    stopAtTravelSec.forEachIndexed { k, at ->
+        breaksUntil(at - 600)
+        val dur = stopDurSec.getOrElse(k) { 0.0 }
+        if (dur > 0) { out += Pause(at, dur, k); lastRest = at }
+    }
+    breaksUntil(totalTravelSec - 900)
+    return out
+}
+
+/** Same route with the [pauses] (sorted by travel time) inserted: you stand still while time goes on. */
+fun TimedPath.withPauses(pauses: List<Pause>): TimedPath {
+    val ps = pauses.filter { it.durationSec > 0 && it.atTravelSec < totalSec }.sortedBy { it.atTravelSec }
+    if (ps.isEmpty()) return this
+    val pts = ArrayList<LatLon>(path.size + 2 * ps.size)
+    val times = ArrayList<Double>(path.size + 2 * ps.size)
+    var shift = 0.0
+    var k = 0
+    for (i in path.indices) {
+        while (k < ps.size && ps[k].atTravelSec <= cumTimeSec[i] && i > 0) {
+            val p = positionAt(ps[k].atTravelSec)
+            pts += p; times += ps[k].atTravelSec + shift
+            shift += ps[k].durationSec
+            pts += p; times += ps[k].atTravelSec + shift
+            k++
+        }
+        pts += path[i]; times += cumTimeSec[i] + shift
+    }
+    return TimedPath(pts, times.toDoubleArray())
+}
+
+/** Elapsed time (including earlier pauses) at which each pause starts. */
+fun pauseStarts(pauses: List<Pause>): List<Double> {
+    var before = 0.0
+    return pauses.sortedBy { it.atTravelSec }.map { p -> (p.atTravelSec + before).also { before += p.durationSec } }
+}
