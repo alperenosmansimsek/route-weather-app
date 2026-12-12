@@ -195,6 +195,13 @@ fun SearchScreen(vm: MainViewModel) {
                 s.optionsHeader(vm.options.size, Fmt.dayTime(vm.departureEpochSec)),
                 style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
             )
+            val restored = vm.restoredAt
+            if (restored != null) Text(
+                s.savedTrip(Fmt.dayTime(restored)), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.secondary, fontWeight = FontWeight.Medium,
+            ) else if (vm.savedOffline) Text(
+                s.savedOffline, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Spacer(Modifier.height(8.dp))
             val visible = if (showAll) vm.options.size else minOf(2, vm.options.size)
             for (i in 0 until visible) {

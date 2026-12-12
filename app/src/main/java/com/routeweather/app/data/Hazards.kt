@@ -2,7 +2,7 @@ package com.routeweather.app.data
 
 /** Driving hazards, worst first. [severity] weighs them when comparing departure times. */
 enum class Hazard(val severity: Int) {
-    ICE(3), STORM(3), SNOW(2), HEAVY_RAIN(2), WIND(2), FOG(2),
+    BLIZZARD(4), ICE(3), STORM(3), SNOW(2), HEAVY_RAIN(2), WIND(2), FOG(2),
 }
 
 /**
@@ -13,6 +13,8 @@ object Hazards {
     const val GUST_KMH = 60.0
     const val FOG_VISIBILITY_M = 1000.0
     const val HEAVY_RAIN_MM = 4.0
+    const val BLIZZARD_GUST_KMH = 50.0
+    const val HEAVY_SNOW_CM = 2.0
 
     private val FREEZING_CODES = setOf(56, 57, 66, 67)
     private val FOG_CODES = setOf(45, 48)
@@ -23,6 +25,8 @@ object Hazards {
         val out = ArrayList<Hazard>()
         if (w.code >= 95 && p >= 30) out += Hazard.STORM
         if ((w.code in FREEZING_CODES && p >= 30) || (!w.isSnow && w.tempC <= 1.0 && p >= 40)) out += Hazard.ICE
+        // heavy or wind-driven snow: drifts and closed passes are likely
+        if (w.isSnow && p >= 50 && ((w.gustKmh ?: 0.0) >= BLIZZARD_GUST_KMH || (w.snowCm ?: 0.0) >= HEAVY_SNOW_CM)) out += Hazard.BLIZZARD
         if (w.isSnow && p >= 40) out += Hazard.SNOW
         if (!w.isSnow && p >= 40 && ((w.precipMm ?: 0.0) >= HEAVY_RAIN_MM || w.code == 65 || w.code == 82)) out += Hazard.HEAVY_RAIN
         if ((w.gustKmh ?: 0.0) >= GUST_KMH) out += Hazard.WIND

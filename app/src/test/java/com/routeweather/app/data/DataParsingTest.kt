@@ -195,3 +195,48 @@ class FogConsensusTest {
         org.junit.Assert.assertFalse(Hazards.of(w).contains(Hazard.FOG))
     }
 }
+
+class BlizzardTest {
+    @Test fun wind_driven_snow_is_a_blizzard() {
+        val w = WeatherAt(-6.0, 80, 2.0, 75, true, snowProbability = 75, snowCm = 1.0, gustKmh = 55.0)
+        org.junit.Assert.assertEquals(listOf(Hazard.BLIZZARD, Hazard.SNOW), Hazards.of(w))
+    }
+
+    @Test fun light_calm_snow_is_not() {
+        val w = WeatherAt(-2.0, 60, 0.5, 71, true, snowProbability = 55, snowCm = 0.4, gustKmh = 20.0)
+        org.junit.Assert.assertEquals(listOf(Hazard.SNOW), Hazards.of(w))
+    }
+}
+
+class TripStoreTest {
+    @Test fun snapshot_survives_json_round_trip() {
+        val route = com.routeweather.app.data.RouteOption(
+            en = RouteText("Option 1", "via D100"), tr = RouteText("Seçenek 1", "D100 üzerinden"),
+            distanceM = 1000.0,
+            timed = com.routeweather.app.core.TimedPath(
+                listOf(com.routeweather.app.core.LatLon(40.0, 30.0), com.routeweather.app.core.LatLon(40.0, 30.1)), doubleArrayOf(0.0, 3600.0),
+            ),
+            legEndsSec = listOf(1800.0),
+            pauses = listOf(com.routeweather.app.core.Pause(1800.0, 900.0, 0)),
+        )
+        val w = WeatherAt(-2.5, 40, 1.2, 73, false, 30, 0.8, 55.0, 900.0)
+        val trip = com.routeweather.app.TripOption(
+            route, listOf(com.routeweather.app.Checkpoint(0, 1000, com.routeweather.app.core.LatLon(40.0, 30.0), w),
+                com.routeweather.app.Checkpoint(3600, 4600, com.routeweather.app.core.LatLon(40.0, 30.1), null)), true,
+        )
+        val snap = com.routeweather.app.TripSnapshot(
+            123L, Vehicle.CAR, 1000L, Place("Ankara", "Turkey", com.routeweather.app.core.LatLon(39.9, 32.8)), null,
+            listOf("Yozgat"), listOf(com.routeweather.app.core.LatLon(39.8, 34.8)), listOf(trip), mapOf("0:1" to "Kırıkkale"), setOf("0:1"),
+        )
+        val back = com.routeweather.app.TripStore.fromJson(org.json.JSONObject(com.routeweather.app.TripStore.toJson(snap).toString()))
+        org.junit.Assert.assertEquals(snap.from, back.from)
+        org.junit.Assert.assertEquals(snap.names, back.names)
+        org.junit.Assert.assertEquals(snap.stopNames, back.stopNames)
+        val t = back.options.single()
+        org.junit.Assert.assertEquals(w, t.checkpoints[0].weather)
+        org.junit.Assert.assertNull(t.checkpoints[1].weather)
+        org.junit.Assert.assertEquals(route.pauses, t.route.pauses)
+        org.junit.Assert.assertEquals(3600.0, t.route.durationSec, 1e-9)
+        org.junit.Assert.assertEquals("Seçenek 1", t.route.tr.title)
+    }
+}

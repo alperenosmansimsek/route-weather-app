@@ -127,6 +127,21 @@ sealed class S {
     abstract val pickStops: String
     abstract val removeStop: String
 
+    // traffic link, alerts, offline, sharing
+    abstract val openInMaps: String
+    abstract val openInMapsHint: String
+    abstract val voiceAlerts: String
+    abstract val notifLiveTitle: String
+    abstract val notifAlertChannel: String
+    abstract val notifLiveChannel: String
+    abstract fun alert(min: Long, place: String, temp: String, hazards: String): String
+    abstract fun savedTrip(time: String): String
+    abstract val savedOffline: String
+    abstract val share: String
+    abstract fun shareLeaving(dep: String, arr: String): String
+    abstract val shareRoute: String
+    abstract val shareGetApp: String
+
     // weather condition names, by WMO code group
     abstract fun condition(code: Int): String
 
@@ -202,6 +217,7 @@ object En : S() {
     override val min = "min"
     override fun hazard(h: Hazard) = when (h) {
         Hazard.ICE -> "Ice risk"; Hazard.STORM -> "Thunderstorm"; Hazard.SNOW -> "Snow on the road"
+        Hazard.BLIZZARD -> "Blizzard: road may close"
         Hazard.HEAVY_RAIN -> "Heavy rain"; Hazard.WIND -> "Strong gusts"; Hazard.FOG -> "Fog"
     }
     override val noHazards = "no hazards"
@@ -240,6 +256,20 @@ object En : S() {
     override fun inclPauses(t: String) = "incl. $t of breaks/stops"
     override val pickStops = "Pick each stop from the suggestion list (or remove it)."
     override val removeStop = "Remove stop"
+    override val openInMaps = "🚦  Live traffic in Google Maps"
+    override val openInMapsHint = "Live traffic and road closures are not available for free; this opens the same route in Google Maps."
+    override val voiceAlerts = "🔊 Voice alerts"
+    override val notifLiveTitle = "Route Weather · live trip"
+    override val notifAlertChannel = "Road weather alerts"
+    override val notifLiveChannel = "Live trip"
+    override fun alert(min: Long, place: String, temp: String, hazards: String) =
+        "In about $min min" + (if (place.isNotBlank()) " near $place" else "") + ": $temp, $hazards."
+    override fun savedTrip(time: String) = "📦 Saved trip (searched $time). Search again for fresh forecasts."
+    override val savedOffline = "📦 Saved on this phone, also works without internet."
+    override val share = "Share"
+    override fun shareLeaving(dep: String, arr: String) = "Leaving $dep · arriving $arr"
+    override val shareRoute = "🗺️ Route:"
+    override val shareGetApp = "Made with Route Weather:"
     override fun condition(code: Int) = when (code) {
         0 -> "Clear"; 1 -> "Mostly clear"; 2 -> "Partly cloudy"; 3 -> "Cloudy"
         45, 48 -> "Fog"
@@ -317,6 +347,7 @@ object Tr : S() {
     override val min = "dk"
     override fun hazard(h: Hazard) = when (h) {
         Hazard.ICE -> "Buzlanma riski"; Hazard.STORM -> "Gök gürültülü fırtına"; Hazard.SNOW -> "Yolda kar"
+        Hazard.BLIZZARD -> "Tipi: yol kapanabilir"
         Hazard.HEAVY_RAIN -> "Şiddetli yağmur"; Hazard.WIND -> "Kuvvetli rüzgâr"; Hazard.FOG -> "Sis"
     }
     override val noHazards = "tehlike yok"
@@ -355,6 +386,20 @@ object Tr : S() {
     override fun inclPauses(t: String) = "$t mola/durak dahil"
     override val pickStops = "Her durağı öneri listesinden seç (ya da kaldır)."
     override val removeStop = "Durağı kaldır"
+    override val openInMaps = "🚦  Canlı trafik için Google Haritalar"
+    override val openInMapsHint = "Canlı trafik ve yol kapanmaları ücretsiz sunulmuyor; bu düğme aynı rotayı Google Haritalar'da açar."
+    override val voiceAlerts = "🔊 Sesli uyarılar"
+    override val notifLiveTitle = "Route Weather · canlı yolculuk"
+    override val notifAlertChannel = "Yol hava uyarıları"
+    override val notifLiveChannel = "Canlı yolculuk"
+    override fun alert(min: Long, place: String, temp: String, hazards: String) =
+        "Yaklaşık $min dakika sonra" + (if (place.isNotBlank()) " $place civarında" else "") + ": $temp, $hazards."
+    override fun savedTrip(time: String) = "📦 Kayıtlı yolculuk ($time tarihli arama). Güncel tahmin için yeniden ara."
+    override val savedOffline = "📦 Telefona kaydedildi, internet olmadan da açılır."
+    override val share = "Paylaş"
+    override fun shareLeaving(dep: String, arr: String) = "Çıkış $dep · varış $arr"
+    override val shareRoute = "🗺️ Rota:"
+    override val shareGetApp = "Route Weather ile hazırlandı:"
     override fun condition(code: Int) = when (code) {
         0 -> "Açık"; 1 -> "Çoğunlukla açık"; 2 -> "Parçalı bulutlu"; 3 -> "Bulutlu"
         45, 48 -> "Sis"

@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Application
 import android.location.LocationListener
 import android.location.LocationManager
+import android.speech.tts.TextToSpeech
 import android.os.Looper
 import android.content.Context
 import androidx.compose.runtime.getValue
@@ -46,6 +47,7 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /** One 30-minute checkpoint: where you are estimated to be, and when. Weather is added afterwards. */
 data class Checkpoint(
@@ -175,6 +177,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val placeDone = mutableStateMapOf<String, Boolean>()
 
     var detailsIndex by mutableStateOf<Int?>(null)
+
+    /** Positions of the last search, for the Google Maps link. */
+    var fromPos by mutableStateOf<LatLon?>(null)
+        private set
+    var toPos by mutableStateOf<LatLon?>(null)
+        private set
+    var viaPos by mutableStateOf<List<LatLon>>(emptyList())
+        private set
+
+    /** Set when the shown trip was restored from the phone instead of searched now. */
+    var restoredAt by mutableStateOf<Long?>(null)
+        private set
+    var savedOffline by mutableStateOf(false)
+        private set
+    private var saveJob: Job? = null
+
+    var voiceAlerts by mutableStateOf(prefs.getBoolean("voice", true))
+        private set
+    fun toggleVoice() {
+        voiceAlerts = !voiceAlerts
+        prefs.edit().putBoolean("voice", voiceAlerts).apply()
+        if (voiceAlerts && live != null) ensureTts()
+    }
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private val alerted = HashSet<Int>()
 
     var scan by mutableStateOf<DepartureScan?>(null)
         private set
@@ -306,6 +334,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 searchedVehicle = mode
                 fromName = a.name; toName = b.name
                 stopNames = viaPlaces.map { it.name }
+                fromPos = a.pos; toPos = b.pos; viaPos = viaPlaces.map { it.pos }
+                restoredAt = null; savedOffline = false
                 departureEpochSec = depEpoch
                 options.addAll(trips)
                 trips.indices.forEach { loadNames(it) }
@@ -319,6 +349,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     trips.map { t -> t.copy(checkpoints = t.checkpoints.map { it.copy(weather = w[k++]) }, weatherReady = true) }
                 }
                 for (i in withWeather.indices) options[i] = withWeather[i]
+                persist()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: NoRouteException) {
@@ -407,12 +438,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         locationManager = lm; listener = l
         liveIndex = 0; weatherShiftSec = 0; weatherAtMs = 0
         live = LiveState(option)
+        alerted.clear()
+        LiveTripService.start(getApplication(), lang, s.liveWaiting)
+        if (voiceAlerts) ensureTts()
         providers.firstNotNullOfOrNull { lm.getLastKnownLocation(it) }
             ?.takeIf { System.currentTimeMillis() - it.time < 5 * 60_000 }
             ?.let { onFix(LatLon(it.latitude, it.longitude)) }
     }
 
     fun stopLive() {
+        if (live != null) LiveTripService.stop(getApplication())
+        tts?.stop()
         listener?.let { l -> try { locationManager?.removeUpdates(l) } catch (e: Exception) { } }
         listener = null; locationManager = null
         liveWeatherJob?.cancel()
@@ -422,6 +458,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun livePermissionDenied() { liveError = { it.liveDenied } }
 
     override fun onCleared() {
+        tts?.shutdown(); tts = null
         stopLive()
         super.onCleared()
     }
@@ -444,8 +481,91 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val planned = departureEpochSec + route.totalSec.toLong()
             live = LiveState(option, pos, progress, located.distanceM, eta, eta - planned)
             retime(option, now, progress)
+            val total = route.totalSec
+            Notifier.updateLive(getApplication(), s, s.liveStatus(fmtDur(progress), fmtDur(total - progress), fmtClock(eta)))
+            checkAlerts(option, progress)
         }
     }
+
+    private fun fmtDur(sec: Double): String {
+        val m = (sec.coerceAtLeast(0.0) / 60).roundToInt()
+        return if (m < 60) "$m ${s.min}" else "${m / 60} ${s.h} ${m % 60} ${s.min}"
+    }
+    private fun fmtClock(epoch: Long) = java.time.Instant.ofEpochSecond(epoch).atZone(ZoneId.systemDefault())
+        .toLocalTime().toString().take(5)
+
+    /** Warns once about the next checkpoint with a hazard within the coming hour (notification + voice). */
+    private fun checkAlerts(option: Int, progress: Double) {
+        val trip = options.getOrNull(option) ?: return
+        val next = trip.checkpoints.withIndex().firstOrNull { (i, cp) ->
+            cp.offsetSec > progress && cp.offsetSec - progress <= 3600 && cp.hazards.isNotEmpty() && i !in alerted
+        } ?: return
+        alerted += next.index
+        val cp = next.value
+        val min = ((cp.offsetSec - progress) / 60).toLong().coerceAtLeast(1)
+        val place = (placeName(option, next.index) ?: "").replace(Regex("\\s*\\([A-Z]{2}\\)$"), "")
+        val temp = cp.weather?.let { "${it.tempC.roundToInt()}°C" } ?: ""
+        val text = s.alert(min, place, temp, cp.hazards.joinToString(", ") { s.hazard(it) })
+        Notifier.alert(getApplication(), s, text)
+        if (voiceAlerts) speak(text)
+    }
+
+    private fun ensureTts() {
+        if (tts != null) return
+        tts = TextToSpeech(getApplication()) { status -> ttsReady = status == TextToSpeech.SUCCESS }
+    }
+
+    private fun speak(text: String) {
+        val t = tts ?: return
+        if (!ttsReady) return
+        val ok = t.setLanguage(lang.locale)
+        if (ok == TextToSpeech.LANG_MISSING_DATA || ok == TextToSpeech.LANG_NOT_SUPPORTED) return // no voice for this language
+        t.speak(text.replace("⚠️", ""), TextToSpeech.QUEUE_ADD, null, "alert-${System.nanoTime()}")
+    }
+
+    // ---------- offline copy ----------
+
+    /** Saves the shown trip on the phone a moment after the last change (names arrive one by one). */
+    private fun persist() {
+        if (options.isEmpty()) return
+        saveJob?.cancel()
+        saveJob = viewModelScope.launch {
+            delay(2_000)
+            val snap = TripSnapshot(
+                savedAt = System.currentTimeMillis() / 1000,
+                vehicle = searchedVehicle, departureEpoch = departureEpochSec,
+                from = from.selected, to = to.selected, stopNames = stopNames, viaPos = viaPos,
+                options = options.toList(), names = placeNames.toMap(), done = placeDone.keys.toSet(),
+            )
+            try {
+                withContext(Dispatchers.IO) { TripStore.save(getApplication(), snap) }
+                savedOffline = true
+            } catch (e: Exception) { }
+        }
+    }
+
+    /** On start: show the last trip again if it has not finished more than 12 hours ago. */
+    private fun restore() {
+        viewModelScope.launch {
+            val snap = withContext(Dispatchers.IO) { TripStore.load(getApplication()) } ?: return@launch
+            if (options.isNotEmpty() || searchJob?.isActive == true) return@launch
+            val arrival = snap.options.maxOfOrNull { it.checkpoints.lastOrNull()?.epochSec ?: 0 } ?: 0
+            if (arrival < System.currentTimeMillis() / 1000 - 12 * 3600) return@launch
+            vehicle = snap.vehicle; searchedVehicle = snap.vehicle
+            snap.from?.let { onPlacePicked(from, it) }
+            snap.to?.let { onPlacePicked(to, it) }
+            departureEpochSec = snap.departureEpoch
+            fromName = snap.from?.name ?: ""; toName = snap.to?.name ?: ""
+            fromPos = snap.from?.pos; toPos = snap.to?.pos; viaPos = snap.viaPos
+            stopNames = snap.stopNames
+            placeNames.putAll(snap.names)
+            snap.done.forEach { placeDone[it] = true }
+            options.addAll(snap.options)
+            restoredAt = snap.savedAt; savedOffline = true
+        }
+    }
+
+    init { restore() }
 
     /** Moves the remaining checkpoints to the new times; refreshes their weather when the shift is large. */
     private fun retime(option: Int, now: Long, progress: Double) {
@@ -469,6 +589,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     if (i < updated.size) updated[i] = updated[i].copy(weather = ws[k] ?: updated[i].weather)
                 }
                 options[option] = cur.copy(checkpoints = updated)
+                persist()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -523,6 +644,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     if (name != null) placeNames[k] = name
                     placeDone[k] = true
+                    persist()
                 }
             }
         }

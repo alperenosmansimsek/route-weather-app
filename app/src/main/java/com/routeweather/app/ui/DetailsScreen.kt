@@ -9,6 +9,12 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.content.ContextCompat
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.Switch
+import com.routeweather.app.data.MapsLink
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -82,7 +88,15 @@ fun DetailsScreen(vm: MainViewModel, index: Int) {
                 navigationIcon = {
                     IconButton(onClick = { vm.closeDetails() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, s.back) }
                 },
-                actions = { LangSwitch(vm, Modifier.padding(end = 8.dp)) },
+                actions = {
+                    val ctx = LocalContext.current
+                    IconButton(onClick = {
+                        val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                            .putExtra(Intent.EXTRA_TEXT, shareText(vm, index, s))
+                        ctx.startActivity(Intent.createChooser(send, s.share))
+                    }) { Icon(Icons.Filled.Share, s.share) }
+                    LangSwitch(vm, Modifier.padding(end = 8.dp))
+                },
             )
         },
     ) { pad ->
@@ -99,6 +113,7 @@ fun DetailsScreen(vm: MainViewModel, index: Int) {
                 )
             }
             if (!plane && trip.weatherReady) item { LiveSection(vm, index, s) }
+            if (!plane) item { TrafficLink(vm, s) }
             if (!trip.weatherReady) item {
                 Text(
                     s.positionsReady,
@@ -372,7 +387,8 @@ private fun LiveSection(vm: MainViewModel, index: Int, s: S) {
     val context = LocalContext.current
     val live = vm.live?.takeIf { it.option == index }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
-        if (res.values.any { it }) vm.startLive(index) else vm.livePermissionDenied()
+        // notifications are optional; location is required
+        if (hasLocation(context)) vm.startLive(index) else vm.livePermissionDenied()
     }
     // keep the screen on while following the trip
     val view = LocalView.current
@@ -386,12 +402,16 @@ private fun LiveSection(vm: MainViewModel, index: Int, s: S) {
             vm.liveError?.let { Text(it(s), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             Spacer(Modifier.height(6.dp))
             Button(onClick = {
-                val granted = listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION).any {
-                    ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+                // ask for whatever is still missing: location (needed) and notifications (for alerts)
+                val missing = buildList {
+                    if (!hasLocation(context)) { add(Manifest.permission.ACCESS_FINE_LOCATION); add(Manifest.permission.ACCESS_COARSE_LOCATION) }
+                    if (Build.VERSION.SDK_INT >= 33 &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) add(Manifest.permission.POST_NOTIFICATIONS)
                 }
-                if (granted) vm.startLive(index)
-                else launcher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                if (missing.isEmpty()) vm.startLive(index) else launcher.launch(missing.toTypedArray())
             }) { Text(s.liveStart) }
+            VoiceToggle(vm, s)
         } else {
             if (live.pos == null) {
                 Text(s.liveWaiting, style = MaterialTheme.typography.bodyMedium)
@@ -414,7 +434,68 @@ private fun LiveSection(vm: MainViewModel, index: Int, s: S) {
             }
             Spacer(Modifier.height(6.dp))
             OutlinedButton(onClick = { vm.stopLive() }) { Text(s.liveStop) }
+            VoiceToggle(vm, s)
         }
     }
     HorizontalDivider()
 }
+
+@Composable
+private fun VoiceToggle(vm: MainViewModel, s: S) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+        Text(s.voiceAlerts, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        Switch(checked = vm.voiceAlerts, onCheckedChange = { vm.toggleVoice() })
+    }
+}
+
+/** Opens the same route in Google Maps for live traffic and road closures (free, no key). */
+@Composable
+private fun TrafficLink(vm: MainViewModel, s: S) {
+    val from = vm.fromPos ?: return
+    val to = vm.toPos ?: return
+    val ctx = LocalContext.current
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+        OutlinedButton(onClick = {
+            try {
+                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(MapsLink.directions(from, to, vm.viaPos))))
+            } catch (e: Exception) { }
+        }) { Text(s.openInMaps) }
+        Text(s.openInMapsHint, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    HorizontalDivider()
+}
+
+/** Plain-text summary for WhatsApp, Telegram, SMS… */
+private fun shareText(vm: MainViewModel, index: Int, s: S): String {
+    val trip = vm.options.getOrNull(index) ?: return ""
+    val t = trip.route.text(s.lang)
+    val first = trip.checkpoints.first(); val last = trip.checkpoints.last()
+    val icon = if (vm.searchedVehicle == Vehicle.PLANE) "✈️" else "🚗"
+    val out = StringBuilder()
+    out.appendLine("$icon ${vm.placeName(index, 0)} → ${vm.placeName(index, trip.checkpoints.lastIndex)}")
+    out.appendLine("${t.title} · ${Fmt.duration(trip.route.durationSec)}")
+    out.appendLine(s.shareLeaving(Fmt.dayTime(first.epochSec), Fmt.dayTime(last.epochSec)))
+    val lo = trip.minTemp; val hi = trip.maxTemp
+    if (trip.weatherReady && lo != null && hi != null) {
+        out.appendLine(listOfNotNull(
+            s.rainUpTo(trip.maxRain ?: 0),
+            trip.maxSnow?.let { s.snowUpTo(it) },
+            "🌡️ ${Fmt.temp(lo)} / ${Fmt.temp(hi)}C",
+        ).joinToString(" · "))
+        trip.checkpoints.withIndex().filter { it.value.hazards.isNotEmpty() }.take(6).forEach { (i, cp) ->
+            val place = vm.placeName(index, i)?.let { " $it" } ?: ""
+            out.appendLine("⚠️ ${Fmt.time(cp.epochSec)}$place: " + cp.hazards.joinToString(", ") { s.hazard(it) })
+        }
+    }
+    if (vm.searchedVehicle == Vehicle.CAR) {
+        val from = vm.fromPos; val to = vm.toPos
+        if (from != null && to != null) out.appendLine("${s.shareRoute} ${MapsLink.directions(from, to, vm.viaPos)}")
+    }
+    out.append("${s.shareGetApp} https://github.com/alperenosmansimsek/route-weather-app")
+    return out.toString()
+}
+
+private fun hasLocation(ctx: android.content.Context) =
+    listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION).any {
+        ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED
+    }

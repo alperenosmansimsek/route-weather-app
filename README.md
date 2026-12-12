@@ -67,10 +67,12 @@ Route Weather is a free Android app for road trips and flights, in English and T
      - the share of 82 ensemble forecasts (ECMWF 51 + NOAA GEFS 31) that bring at least 0.5 mm in that hour,
      - the WeatherNext 3 probability of at least 0.7 mm, read from its percentiles.
    - **Rain or snow:** an ensemble forecast counts as snow when at least half of its precipitation falls as snow. When most wet forecasts are snowy, the app shows ❄️ with the snow chance and the expected snowfall in cm.
-4. **Road hazards.** Each checkpoint is checked for ice risk (rain around or below 1 °C), snow on the road, heavy rain, thunderstorms, strong gusts (≥ 60 km/h) and fog (only when the models agree). Hazardous sections are drawn in red on the map.
+4. **Road hazards.** Each checkpoint is checked for blizzard (heavy or wind-driven snow, so the road may close), ice risk (rain around or below 1 °C), snow on the road, heavy rain, thunderstorms, strong gusts (≥ 60 km/h) and fog (only when the models agree). Hazardous sections are drawn in red on the map.
 5. **Best time to leave.** The app tries every hour from 6 hours before to 24 hours after your departure. It downloads the forecasts once and scores each option by its hazards and chance of precipitation, then suggests the safest time.
-6. **Live trip.** During a car trip the app follows your GPS position along the route. It shows how much is left and your new arrival time, and moves the remaining checkpoints to their new times. If you are 10+ minutes early or late, it refreshes their weather.
-7. **Experience.** The screen fills in step by step (routes → positions → weather), so the route is visible within a second.
+6. **Live trip.** During a car trip the app follows your GPS position along the route. It shows how much is left and your new arrival time, and moves the remaining checkpoints to their new times. If you are 10+ minutes early or late, it refreshes their weather. It keeps running with the screen off or another app (such as navigation) in front, and warns you about the next hazard within the coming hour with a notification and a spoken alert, for example *"In about 45 min near Bolu: −2 °C, ice risk."*
+7. **Offline copy.** The last trip (route, town names and all forecasts) is saved on the phone, so it still opens on a mountain pass without signal.
+8. **Sharing and live traffic.** One tap shares a summary with the route link to WhatsApp, Telegram or any other app. Another tap opens the same route in Google Maps for live traffic and road closures.
+9. **Experience.** The screen fills in step by step (routes → positions → weather), so the route is visible within a second.
 
 ### Checked against Google
 
@@ -94,7 +96,11 @@ The largest remaining differences are in hours where Google expects rain (≥ 30
 - **A checkpoint every 30 minutes:** estimated position, nearest town, condition, temperature and chance of rain or snow.
 - **Hazard warnings:** ice, snow, heavy rain, storms, strong wind and fog, on the cards, in the timeline and in red on the map.
 - **Best time to leave:** compares 30 departure times and suggests the safest one.
-- **Live trip:** GPS-based arrival time, delay and re-timed weather while you drive.
+- **Live trip:** GPS-based arrival time, delay and re-timed weather while you drive, also in the background.
+- **Hazard alerts while driving:** a notification and a spoken warning about the next hazard within the hour (voice can be turned off).
+- **Works offline:** the last trip is saved on the phone and opens without internet.
+- **Share:** send the trip summary and route link to family or a travel companion.
+- **Live traffic:** opens the same route in Google Maps.
 - **Google-style hourly strip** and a detailed timeline grouped by day.
 - **English and Turkish:** ENG / TR switch in the top-right corner. The choice is remembered.
 
@@ -123,6 +129,9 @@ The search runs in three visible steps: **routes → positions → weather**. Po
 - **Batching.** Up to 40 places go into one forecast request (20 for ensembles), so a 16-hour trip with 33 checkpoints needs about 4 weather requests, not 33.
 - **Download once, evaluate many times.** Hourly data per place is kept in memory and evaluated at any time. Comparing 30 departure times therefore costs about as much as one normal search.
 - **Graceful fallback.** Each extra data source is optional. If the ensembles or WeatherNext 3 fail, the five-model average is still shown, and every service has a mirror or fallback where one exists.
+- **Offline copy.** The last trip is stored as JSON in the app's private storage and written in one step (temporary file, then rename), so a crash cannot leave a broken file. It is shown again on start if it ended less than 12 hours ago.
+- **Background without battery drain.** Live tracking uses a foreground service of type *location* with GPS updates every 10 s / 30 m, only while a live trip is running.
+- **Honest about traffic.** There is no free, key-less source of live traffic or road closures, so the app does not pretend to have one. It derives a blizzard (possible closure) warning from the weather and hands live traffic to Google Maps with a link.
 - **Caching.** Town names for checkpoints are cached and loaded 3 at a time in the background, so the timeline appears before the names arrive.
 - **Smooth map.** Route lines are simplified (Douglas–Peucker, 25 m) only for drawing, and map overlays are rebuilt only when the routes or hazards change.
 - **Measured, not guessed.** Thresholds for the chance of precipitation were chosen by comparison with Google's numbers (see above), and the hazard rules are covered by unit tests.
@@ -141,11 +150,13 @@ No API keys, accounts or paid cloud services are needed.
 | Map tiles | OpenStreetMap via [osmdroid](https://github.com/osmdroid/osmdroid) |
 | Airports | [OurAirports](https://ourairports.com) (bundled, offline) |
 | Live position | The phone's own GPS (no Google Play services) |
+| Spoken alerts | The phone's own text-to-speech |
+| Live traffic | Google Maps app or website, opened with a [directions link](https://developers.google.com/maps/documentation/urls/get-started) (no API) |
 
 ## Accuracy
 
 All values are estimates.
-- Travel times do not include live traffic. Breaks are only included if you choose them; the live trip mode corrects the times while you drive.
+- Travel times do not include live traffic or road closures (use the Google Maps button for those). Breaks are only included if you choose them; the live trip mode corrects the times while you drive.
 - Flight paths are not real schedules.
 - For flights, weather is shown for the ground below the plane, not at cruising altitude.
 - Forecasts become less certain the further ahead they are.
@@ -178,6 +189,8 @@ app/src/main/java/com/routeweather/app/
 │              timeline, locating a GPS position on the route, stops and breaks
 ├── data/      routes, flights, places, weather clients and hazard rules
 ├── i18n/      English and Turkish texts
-├── ui/        search and details screens, map, formatting
-└── MainViewModel.kt   search flow, best departure time, live trip
+├── ui/        search and details screens, map, formatting, sharing
+├── MainViewModel.kt   search flow, best departure time, live trip, alerts
+├── Notifier.kt        notifications and the live-trip foreground service
+└── TripStore.kt       offline copy of the last trip
 ```
